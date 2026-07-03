@@ -20,6 +20,13 @@ var _classifier = GUTCheckLineClassifier.new()
 ## rather than losing the whole file to a rollback.
 func instrument(source: String, script_id: int, script_path: String = "", conservative: bool = false) -> GUTCheckInstrumentResult:
 	var tokens: Array = _tokenizer.tokenize(source)
+	# The tokenizer can detect an unterminated multiline string but has no
+	# script path, so it is reported here — once per file (the conservative
+	# retry re-tokenizes the same source, so it stays silent).
+	if _tokenizer.unterminated_multiline_string and not conservative:
+		push_warning(
+			"GUTCheck: %s — unterminated multiline string opened at line %d; lines after it are excluded from coverage"
+			% [script_path, _tokenizer.unterminated_multiline_start_line])
 	# classify() returns STRUCTURE only (no probe IDs). The branch infos carry
 	# block_id / true-false role; their probe_id is assigned below at injection.
 	var script_map: GUTCheckScriptMap = _classifier.classify(tokens, script_path)
