@@ -44,8 +44,10 @@ jobs:
             -gconfig=.gutconfig.ci.json
 
       - name: Upload coverage to Codecov
-        # One leg uploads; coverage is identical across Godot versions.
-        if: always() && matrix.godot == '4.6.2'
+        # Exactly one leg uploads (coverage is identical across Godot
+        # versions). Keyed to the first matrix entry rather than a version
+        # literal so bumping the matrix cannot silently orphan the upload.
+        if: always() && strategy.job-index == 0
         uses: codecov/codecov-action@v5
         with:
           files: coverage.lcov

@@ -14,8 +14,13 @@ var _multiline_start_line: int = 0
 
 ## True when the last tokenize() call ended inside a multiline string that was
 ## never closed. Everything after the opening triple quote tokenized as string
-## content, so those lines are invisible to classification and coverage.
+## content, so those lines are invisible to classification and coverage. The
+## tokenizer only sees a source string, so the instrumenter reads this flag and
+## reports the condition once, qualified with the script path.
 var unterminated_multiline_string: bool = false
+
+## Line the unterminated multiline string opened on (valid when the flag is set).
+var unterminated_multiline_start_line: int = 0
 
 # Indentation
 var _indent_stack: Array[int] = [0]
@@ -35,15 +40,14 @@ func tokenize(source: String) -> Array:
 	_continuation = false
 	_bracket_depth = 0
 	unterminated_multiline_string = false
+	unterminated_multiline_start_line = 0
 
 	for i in range(_lines.size()):
 		_tokenize_line(i)
 
 	if _in_multiline_string:
 		unterminated_multiline_string = true
-		push_warning(
-			"GUTCheck: unterminated multiline string opened at line %d — code after it is not classified for coverage"
-			% _multiline_start_line)
+		unterminated_multiline_start_line = _multiline_start_line
 
 	# Emit remaining DEDENTs
 	while _indent_stack.size() > 1:
