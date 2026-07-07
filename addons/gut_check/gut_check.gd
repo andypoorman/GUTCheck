@@ -13,6 +13,7 @@ const DEFAULT_CONFIG := {
 	"exclude_patterns": ["**/test_*.gd", "**/addons/**", "**/autoload/**"],
 	"lcov_output": "res://coverage.lcov",
 	"coverage_target": 0.0,
+	"fail_on_skipped": false,
 	"cobertura_output": "",
 	"merge_inputs": [],
 }
@@ -291,11 +292,27 @@ func _format_line_ranges(line_numbers: Array[int]) -> String:
 
 ## Check whether coverage meets the configured target.
 func is_coverage_passing() -> bool:
+	return gate_failures().is_empty()
+
+
+## Human-readable reasons the coverage gate fails, empty when passing.
+## Reads skip state from the collector rather than this instance so the
+## post-run hook's fresh GUTCheck sees skips recorded by the pre-run hook.
+func gate_failures() -> Array[String]:
+	var failures: Array[String] = []
+
+	if _config.get("fail_on_skipped", false):
+		var skipped := GUTCheckCollector.get_skipped_paths()
+		if not skipped.is_empty():
+			failures.append("%d script(s) could not be instrumented and fail_on_skipped is enabled" % skipped.size())
+
 	var target: float = _config.get("coverage_target", 0.0)
-	if target <= 0.0:
-		return true
-	var report := _build_coverage_report()
-	return report.total_line_pct >= target
+	if target > 0.0:
+		var report := _build_coverage_report()
+		if report.total_line_pct < target:
+			failures.append("line coverage %.1f%% is below target %.1f%%" % [report.total_line_pct, target])
+
+	return failures
 
 
 func _discover_source_files() -> Array[String]:
@@ -385,13 +402,27 @@ func _has_inner_classes(path: String) -> bool:
 	return GUTCheckCoverageComputer.has_inner_classes_in_source(source)
 
 
+## Record a script that instrumentation had to skip. When a script map is
+## available, the script is registered with the collector anyway — its hits
+## stay zero-filled, so it shows up as 0% covered in the summary and exports
+## instead of silently dropping out of the denominator, which would inflate
+## the reported coverage.
+func _skip_script(path: String, script_id: int, probe_count: int, script_map) -> void:
+	_skipped_scripts.append(path)
+	GUTCheckCollector.mark_skipped(path)
+	if script_map != null:
+		GUTCheckCollector.register_script(script_id, path, probe_count, script_map)
+
+
 ## Phase 1: tokenize, classify, instrument a file. Returns a dict with
 ## {path, source, script} on success, or empty dict on failure.
 func _prepare_file(path: String) -> Dictionary:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
+		# No source means no line structure to register — the file only shows
+		# up in the skip warnings and the fail_on_skipped gate.
 		push_warning("GUTCheck: Could not read file: %s" % path)
-		_skipped_scripts.append(path)
+		_skip_script(path, -1, 0, null)
 		return {}
 
 	var source := file.get_as_text()
@@ -403,7 +434,12 @@ func _prepare_file(path: String) -> Dictionary:
 	result = _instrumenter.instrument(source, script_id, path)
 	if result == null:
 		push_warning("GUTCheck: Instrumentation failed for: %s (skipping)" % path)
-		_skipped_scripts.append(path)
+		# Classify the raw source so the file still registers with its
+		# executable-line structure at 0% covered. If classification fails
+		# too, the map is null and _skip_script only records the skip.
+		var fallback_map: GUTCheckScriptMap = GUTCheckLineClassifier.new().classify(
+			GUTCheckTokenizer.new().tokenize(source), path)
+		_skip_script(path, script_id, 0, fallback_map)
 		return {}
 
 	# A script with no instrumentable lines (e.g. a declaration-only data
@@ -418,7 +454,7 @@ func _prepare_file(path: String) -> Dictionary:
 	var script = load(path) as GDScript
 	if script == null:
 		push_warning("GUTCheck: Could not load script for instrumentation: %s (skipping)" % path)
-		_skipped_scripts.append(path)
+		_skip_script(path, script_id, result.probe_count, result.script_map)
 		return {}
 
 	return {
@@ -438,9 +474,22 @@ func _reload_file(entry: Dictionary) -> void:
 	var original_source: String = script.source_code
 
 	script.source_code = entry.source
-	if script.reload() == OK:
+	var err := script.reload()
+	if err == OK:
 		GUTCheckCollector.register_script(
 			entry.script_id, path, entry.probe_count, entry.script_map)
+		return
+
+	# Godot refuses to reload a script that has live instances — true for every
+	# autoload singleton, and for anything instantiated before the pre-run hook.
+	# The failure has nothing to do with how the source was instrumented, so
+	# retrying with different instrumentation below would fail identically.
+	# Restore the source (the compiled code was never replaced, so no reload is
+	# needed) and skip with an accurate diagnosis.
+	if err == ERR_ALREADY_IN_USE:
+		push_warning("GUTCheck: %s has live instances (autoload or already-instantiated); cannot instrument (skipping)" % path)
+		script.source_code = original_source
+		_skip_script(path, entry.script_id, entry.probe_count, entry.script_map)
 		return
 
 	# The fully-instrumented source didn't compile. The usual culprit is a
@@ -468,4 +517,4 @@ func _reload_file(entry: Dictionary) -> void:
 	push_warning("GUTCheck: Failed to compile instrumented script: %s (skipping)" % path)
 	script.source_code = original_source
 	script.reload()
-	_skipped_scripts.append(path)
+	_skip_script(path, entry.script_id, entry.probe_count, entry.script_map)

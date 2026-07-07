@@ -21,6 +21,8 @@ func run():
 	if cobertura_err != OK:
 		gut.logger.error("GUTCheck: Failed to export Cobertura XML (error %d)" % cobertura_err)
 
-	if not gut_check.is_coverage_passing():
-		gut.logger.warn("GUTCheck: Coverage below target")
+	var failures := gut_check.gate_failures()
+	if not failures.is_empty():
+		for reason: String in failures:
+			gut.logger.warn("GUTCheck: " + reason)
 		set_exit_code(1)

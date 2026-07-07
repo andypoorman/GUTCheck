@@ -20,6 +20,12 @@ static var _script_paths: Dictionary = {}
 ## script_id -> GUTCheckScriptMap
 static var _script_maps: Dictionary = {}
 
+## Paths of scripts that could not be instrumented. Kept here (not on the
+## GUTCheck instance) because the pre-run and post-run hooks each build their
+## own GUTCheck facade — this is the state that crosses that boundary so the
+## post-run gate can react to skips.
+static var _skipped_paths: Array[String] = []
+
 ## Whether collection is active
 static var _enabled: bool = false
 
@@ -37,6 +43,16 @@ static func register_script(script_id: int, path: String, probe_count: int, scri
 	_hits[script_id] = hits
 	_script_paths[script_id] = path
 	_script_maps[script_id] = script_map
+
+
+## Record a script that instrumentation had to skip.
+static func mark_skipped(path: String) -> void:
+	if not _skipped_paths.has(path):
+		_skipped_paths.append(path)
+
+
+static func get_skipped_paths() -> Array[String]:
+	return _skipped_paths
 
 
 ## Record a hit on an executable line. Called by instrumented code via:
@@ -149,6 +165,7 @@ static func clear() -> void:
 	_hits.clear()
 	_script_paths.clear()
 	_script_maps.clear()
+	_skipped_paths.clear()
 	_enabled = false
 
 
@@ -169,6 +186,7 @@ static func snapshot() -> Dictionary:
 		"hits": _hits.duplicate(true),
 		"paths": _script_paths.duplicate(true),
 		"maps": _script_maps.duplicate(true),
+		"skipped": _skipped_paths.duplicate(),
 		"enabled": _enabled,
 		"locked": _locked,
 	}
@@ -179,6 +197,7 @@ static func restore_snapshot(snap: Dictionary) -> void:
 	_hits = snap.hits.duplicate(true)
 	_script_paths = snap.paths.duplicate(true)
 	_script_maps = snap.maps.duplicate(true)
+	_skipped_paths.assign(snap.get("skipped", []))
 	_enabled = snap.enabled
 	_locked = snap.locked
 
