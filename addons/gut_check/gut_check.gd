@@ -98,17 +98,20 @@ func instrument_scripts() -> void:
 	_instrumenter = null
 	_registry = null
 
-	# Phase 2: reload all instrumented scripts now that no instances block it.
+	# Phase 2: reload all instrumented scripts now that the pipeline is freed.
 	# Inner-class scripts are reloaded last so that if they break typed refs,
 	# the non-inner-class scripts are already successfully reloaded.
+	# Scripts with a function currently on the call stack (e.g. a user's own
+	# hook script) must not be reloaded at all — see _reload_file.
+	var executing_paths := _capture_executing_script_paths()
 	var inner_class_entries: Array = []
 	for entry in pending:
 		if entry.get("has_inner_classes", false):
 			inner_class_entries.append(entry)
 		else:
-			_reload_file(entry)
+			_reload_file(entry, executing_paths)
 	for entry in inner_class_entries:
-		_reload_file(entry)
+		_reload_file(entry, executing_paths)
 
 	GUTCheckCollector.enable()
 
@@ -365,7 +368,8 @@ func _is_excluded(path: String, patterns: Array) -> bool:
 ## - gut_check.gd: the facade is executing instrument_scripts(), can't reload self
 ## - Data classes (line_info, function_info, class_info, branch_info, script_map,
 ##   instrument_result): live instances exist in the pending instrumentation queue
-##   and in the collector's script maps, blocking Godot's reload()
+##   and in the collector's script maps — hot-reloading the objects that carry
+##   the probe bookkeeping mid-instrumentation isn't worth the risk
 ##
 ## Uses path-based detection: files must be under the gut_check addon directory.
 ## Previous versions matched by filename alone, which could accidentally exclude
@@ -467,29 +471,46 @@ func _prepare_file(path: String) -> Dictionary:
 	}
 
 
+## Paths of scripts that have a function somewhere on the script call stack
+## right now. Reloading one of those corrupts the VM mid-call (verified:
+## SIGSEGV on Godot 4.7, bytecode errors on 4.6.2), so _reload_file refuses
+## them. In a GUT run the stack at hook time is GUT itself plus the hook
+## script, so this only triggers for a user-written hook inside source_dirs.
+func _capture_executing_script_paths() -> Dictionary:
+	var paths := {}
+	for bt in Engine.capture_script_backtraces():
+		for i in range(bt.get_frame_count()):
+			paths[bt.get_frame_file(i)] = true
+	return paths
+
+
 ## Phase 2: reload a previously instrumented script and register with collector.
-func _reload_file(entry: Dictionary) -> void:
+func _reload_file(entry: Dictionary, executing_paths: Dictionary = {}) -> void:
 	var path: String = entry.path
 	var script: GDScript = entry.script
 	var original_source: String = script.source_code
 
+	# Never hot-reload a script whose function is currently executing — the
+	# running frame's bytecode and members are replaced under it.
+	if executing_paths.has(path):
+		push_warning("GUTCheck: %s is currently executing (a custom hook script?); cannot instrument (skipping)" % path)
+		_skip_script(path, entry.script_id, entry.probe_count, entry.script_map)
+		return
+
+	# keep_state=true lets scripts with live instances be instrumented — true
+	# for every autoload singleton, and for anything instantiated before the
+	# pre-run hook. Godot swaps in the instrumented code while preserving the
+	# instances: members keep their values, _ready() does not re-run, signal
+	# connections survive, and the instances execute the instrumented source
+	# afterwards, so their coverage is recorded. For a script with no
+	# instances this is identical to a plain reload(). One engine-enforced
+	# side effect: an instance suspended on `await` has that call canceled
+	# (Godot warns "Canceling suspended execution"). Verified on 4.6.2/4.7.
 	script.source_code = entry.source
-	var err := script.reload()
+	var err := script.reload(true)
 	if err == OK:
 		GUTCheckCollector.register_script(
 			entry.script_id, path, entry.probe_count, entry.script_map)
-		return
-
-	# Godot refuses to reload a script that has live instances — true for every
-	# autoload singleton, and for anything instantiated before the pre-run hook.
-	# The failure has nothing to do with how the source was instrumented, so
-	# retrying with different instrumentation below would fail identically.
-	# Restore the source (the compiled code was never replaced, so no reload is
-	# needed) and skip with an accurate diagnosis.
-	if err == ERR_ALREADY_IN_USE:
-		push_warning("GUTCheck: %s has live instances (autoload or already-instantiated); cannot instrument (skipping)" % path)
-		script.source_code = original_source
-		_skip_script(path, entry.script_id, entry.probe_count, entry.script_map)
 		return
 
 	# The fully-instrumented source didn't compile. The usual culprit is a
@@ -500,21 +521,23 @@ func _reload_file(entry: Dictionary) -> void:
 	#
 	# Skip the retry for GUTCheck's own scripts: re-instrumenting needs a fresh
 	# instrumenter instance, and creating one mid self-instrumentation could
-	# block reloading the instrumenter script. (Our own source compiles, so it
-	# never reaches here in practice.)
+	# leave a live instance during the instrumenter script's own reload. (Our
+	# own source compiles, so it never reaches here in practice.)
 	if "addons/gut_check/" not in path:
 		var retry := GUTCheckInstrumenter.new().instrument(
 			original_source, entry.script_id, path, true)
 		if retry != null and retry.probe_count > 0:
 			script.source_code = retry.source
-			if script.reload() == OK:
+			if script.reload(true) == OK:
 				push_warning("GUTCheck: %s — used conservative instrumentation (for-loop headers excluded) to avoid a compile failure" % path)
 				GUTCheckCollector.register_script(
 					entry.script_id, path, retry.probe_count, retry.script_map)
 				return
 
-	# Still failing — restore the original source and skip the file.
+	# Still failing — restore the original source and skip the file. The
+	# restore must also keep state: a plain reload() would refuse a script
+	# with live instances and leave them running no code at all.
 	push_warning("GUTCheck: Failed to compile instrumented script: %s (skipping)" % path)
 	script.source_code = original_source
-	script.reload()
+	script.reload(true)
 	_skip_script(path, entry.script_id, entry.probe_count, entry.script_map)

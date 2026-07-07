@@ -5,8 +5,12 @@ extends GutTest
 ## coverage gate all count them. Previously they vanished from all output,
 ## so every skip inflated the reported percentage.
 ##
-## Also covers the ERR_ALREADY_IN_USE handling in _reload_file (live
-## instances, e.g. autoload singletons) and the fail_on_skipped gate flag.
+## The end-to-end skip trigger here is a script with a function on the call
+## stack during instrumentation (the situation of a user-written hook
+## script) — reloading such a script would corrupt the VM, so _reload_file
+## refuses it. Scripts that merely have live instances (autoloads) are no
+## longer skipped; see test_live_instrumentation.gd. Also covers the
+## fail_on_skipped gate flag.
 
 const LIVE_TARGET := "res://test/resources/live/live_instance_target.gd"
 
@@ -27,25 +31,23 @@ func after_each():
 # Helpers
 # ---------------------------------------------------------------------------
 
-## Instrument the live/ resource dir while a live instance of the target
-## script exists, forcing the ERR_ALREADY_IN_USE skip path end to end.
+## Instrument the live/ resource dir from a callback invoked by the target
+## script itself, so the target has a frame on the call stack — forcing the
+## currently-executing skip path end to end, exactly like a user-written
+## hook script that sits inside source_dirs.
 ## Returns the instance; callers must hold it for the duration of the test.
-func _instrument_with_live_instance(gc: GUTCheck) -> RefCounted:
+func _instrument_while_target_executing(gc: GUTCheck) -> RefCounted:
 	var keeper: RefCounted = load(LIVE_TARGET).new()
 	gc.load_config()
 	gc._config["source_dirs"] = ["res://test/resources/live/"]
 	gc._config["exclude_patterns"] = []
-	gc.instrument_scripts()
+	keeper.run_while_executing(func(): gc.instrument_scripts())
 	# instrument_scripts() enabled collection, but before_each wiped the
 	# suite's real self-coverage registrations — disable so probes in
 	# instrumented addon code don't index missing script ids while we assert.
 	GUTCheckCollector.disable()
-	# Godot prints exactly one engine error when reload() refuses a script
-	# with live instances. Exactly one also proves the conservative
-	# re-instrument retry (which would reload and fail again) is skipped.
-	assert_engine_error("ERR_ALREADY_IN_USE")
-	assert_push_warning("live instances",
-		"skip warning should diagnose live instances, not a compile failure")
+	assert_push_warning("currently executing",
+		"skip warning should diagnose the executing script, not a compile failure")
 	return keeper
 
 
@@ -94,17 +96,17 @@ func _register_fully_covered(path: String, script_id: int) -> void:
 
 
 # ===========================================================================
-# End to end: a script with live instances is skipped but still counted
+# End to end: a currently-executing script is skipped but still counted
 # ===========================================================================
 
 
-func test_live_instance_script_is_skipped_and_registered_zero_filled():
+func test_executing_script_is_skipped_and_registered_zero_filled():
 	var gc := GUTCheck.new()
-	var keeper := _instrument_with_live_instance(gc)
+	var keeper := _instrument_while_target_executing(gc)
 	assert_not_null(keeper)
 
 	assert_has(gc.get_skipped_scripts(), LIVE_TARGET,
-		"script with a live instance should be reported as skipped")
+		"script on the call stack should be reported as skipped")
 
 	var sid := _find_script_id(LIVE_TARGET)
 	assert_ne(sid, -1, "skipped script must still be registered with the collector")
@@ -118,7 +120,7 @@ func test_live_instance_script_is_skipped_and_registered_zero_filled():
 
 func test_skipped_script_appears_in_report_as_zero_percent():
 	var gc := GUTCheck.new()
-	var keeper := _instrument_with_live_instance(gc)
+	var keeper := _instrument_while_target_executing(gc)
 	assert_not_null(keeper)
 
 	var report := gc._build_coverage_report()
@@ -133,7 +135,7 @@ func test_skipped_script_appears_in_report_as_zero_percent():
 
 func test_skipped_script_appears_in_lcov_with_zero_hits():
 	var gc := GUTCheck.new()
-	var keeper := _instrument_with_live_instance(gc)
+	var keeper := _instrument_while_target_executing(gc)
 	assert_not_null(keeper)
 
 	# The live/ dir contains only the skipped script, so the tracefile has
@@ -151,7 +153,7 @@ func test_skipped_script_deflates_total_coverage_and_gate():
 	# The reproduced inflation scenario: 1 fully covered file + 1 skipped file
 	# used to report 100% and pass any gate because the skipped file vanished.
 	var gc := GUTCheck.new()
-	var keeper := _instrument_with_live_instance(gc)
+	var keeper := _instrument_while_target_executing(gc)
 	assert_not_null(keeper)
 
 	_register_fully_covered("res://test/resources/coverage_target.gd", 7300)
@@ -183,21 +185,19 @@ func test_skipped_script_deflates_total_coverage_and_gate():
 # ===========================================================================
 
 
-func test_reload_file_already_in_use_registers_zero_and_restores_source():
+func test_reload_file_executing_script_registers_zero_and_keeps_source():
 	var src := "extends RefCounted\n\nfunc f() -> int:\n\treturn 1\n"
 	var script := GDScript.new()
 	script.source_code = src
 	assert_eq(script.reload(), OK)
-	# A live instance blocks reload(false) with ERR_ALREADY_IN_USE. Kept in a
-	# local so it stays alive; not passed to any assert (GUT's formatting of a
-	# non-resource script instance triggers an inst_to_dict engine error).
-	var inst: RefCounted = script.new()
-	assert_true(inst != null, "should create a live instance")
 
-	var path := "res://virtual_live_target.gd"
+	var path := "res://virtual_executing_target.gd"
 	var result := GUTCheckInstrumenter.new().instrument(src, 7100, path)
 	var gc := GUTCheck.new()
 	gc.load_config()
+	# Passing the path in executing_paths simulates the script having a frame
+	# on the call stack; the guard must refuse before any reload is attempted,
+	# so no engine error is printed and the source is never replaced.
 	gc._reload_file({
 		"path": path,
 		"source": result.source,
@@ -205,17 +205,15 @@ func test_reload_file_already_in_use_registers_zero_and_restores_source():
 		"script_id": 7100,
 		"probe_count": result.probe_count,
 		"script_map": result.script_map,
-	})
-	# Exactly one refused reload — the conservative retry must not run.
-	assert_engine_error("ERR_ALREADY_IN_USE")
-	assert_push_warning("live instances")
+	}, {path: true})
+	assert_push_warning("currently executing")
 
 	assert_has(gc.get_skipped_scripts(), path,
-		"live-instance script should be reported as skipped")
+		"executing script should be reported as skipped")
 	assert_eq(script.source_code, src,
-		"original source must be restored after the failed reload")
+		"source must be untouched — the guard fires before any reload")
 	assert_eq(_find_script_id(path), 7100,
-		"live-instance script must still be registered with the collector")
+		"executing script must still be registered with the collector")
 	var hits: PackedInt32Array = GUTCheckCollector.get_hits().get(7100, PackedInt32Array())
 	assert_eq(hits.size(), result.probe_count, "hit array should match the probe count")
 	assert_eq(_count_nonzero(hits), 0)
@@ -265,7 +263,7 @@ func test_fail_on_skipped_gate_sees_skips_from_a_fresh_instance():
 	# The post-run hook builds its own GUTCheck, so the gate must read skip
 	# state from the collector, not from the instance that instrumented.
 	var gc := GUTCheck.new()
-	var keeper := _instrument_with_live_instance(gc)
+	var keeper := _instrument_while_target_executing(gc)
 	assert_not_null(keeper)
 
 	var gc2 := GUTCheck.new()
