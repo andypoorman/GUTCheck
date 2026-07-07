@@ -1,0 +1,60 @@
+name: Bug report
+description: Report incorrect coverage, a misparsed script, or an error
+labels: ["bug"]
+body:
+  - type: input
+    id: godot-version
+    attributes:
+      label: Godot version
+      placeholder: "4.6.2"
+    validations:
+      required: true
+  - type: input
+    id: gut-version
+    attributes:
+      label: GUT version
+      placeholder: "9.6.0"
+    validations:
+      required: true
+  - type: input
+    id: gutcheck-version
+    attributes:
+      label: GUTCheck version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: minimal-script
+    attributes:
+      label: Minimal script that reproduces the problem
+      description: >-
+        The smallest GDScript source that misparses, breaks after
+        instrumentation, or gets wrong coverage numbers.
+      render: gdscript
+  - type: textarea
+    id: expected-coverage
+    attributes:
+      label: Expected coverage
+      description: >-
+        Which lines, branches, or functions you expected to be counted, and
+        with what hit counts.
+  - type: textarea
+    id: actual-coverage
+    attributes:
+      label: Actual coverage
+      description: >-
+        What GUTCheck reported instead — console summary, LCOV records, or
+        the error/warning output.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: Console output from the test run, if applicable.
+      render: shell

@@ -1,0 +1,12 @@
+# Keep development-only files out of `git archive` output (GitHub source
+# zips, Godot Asset Library downloads) so archives contain the addon plus
+# its top-level docs and nothing else.
+/.github/         export-ignore
+/docs/            export-ignore
+/test/            export-ignore
+/project.godot    export-ignore
+/.gutcheck.json   export-ignore
+/.gutconfig*.json export-ignore
+/.gitattributes   export-ignore
+/.gitignore       export-ignore
+/CONTRIBUTING.md  export-ignore
