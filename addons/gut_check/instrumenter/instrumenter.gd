@@ -143,6 +143,7 @@ func instrument(source: String, script_id: int, script_path: String = "", conser
 	# form, or the conservative for-loop skip). Such lines/branches are simply
 	# absent from coverage rather than reported as a false zero.
 	var declined := _count_declined(script_map, structural_branch_count)
+	_exclude_unmeasurable_lines(script_map)
 	if declined.lines > 0 or declined.branches > 0:
 		push_warning(
 			"GUTCheck: %s — %d line(s) and %d branch(es) could not be instrumented and were excluded from coverage" \
@@ -186,6 +187,26 @@ func _count_declined(script_map, structural_branch_count: int) -> Dictionary:
 		"lines": declined_lines,
 		"branches": structural_branch_count - script_map.branches.size(),
 	}
+
+
+## Mark executable lines that received no probe of any kind as excluded, so
+## they drop out of the DA set instead of reading as a permanent zero. A line
+## that has no line probe but does carry branch probes (its hits come from the
+## branch fallback in GUTCheckCoverageComputer.get_line_hit_count) is still
+## measurable and is left alone.
+func _exclude_unmeasurable_lines(script_map) -> void:
+	var measured: Dictionary = {}
+	for pid: int in script_map.probe_to_line:
+		measured[script_map.probe_to_line[pid]] = true
+	for b in script_map.branches:
+		measured[b.line_number] = true
+	var changed := false
+	for ln in script_map.get_executable_lines_sorted():
+		if not measured.has(ln):
+			script_map.lines[ln].excluded = true
+			changed = true
+	if changed:
+		script_map._mark_caches_dirty()
 
 
 ## Statement types whose probe wrapper needs the full logical statement
