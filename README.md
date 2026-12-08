@@ -21,7 +21,7 @@ All instrumentation happens in memory via Godot's dynamic `GDScript` API. Your s
 
 ## Why a GDScript parser in GDScript?
 
-Godot has a full GDScript parser internally (`GDScriptParser` in `modules/gdscript/`), but it's a plain C++ class that isn't registered with ClassDB. That means it's not accessible from GDExtension or from GDScript at runtime. There's an [open proposal](https://github.com/godotengine/godot-proposals/issues/4958) to expose AST access and an [unmerged PR](https://github.com/godotengine/godot/pull/104417) for a `--script-dump-ast` CLI flag, but neither provides a runtime API usable by addons.
+Godot has a full GDScript parser internally (`GDScriptParser` in `modules/gdscript/`), but it's a plain C++ class that isn't registered with ClassDB. That means it's not accessible from GDExtension or from GDScript at runtime. There's an [open proposal](https://github.com/godotengine/godot-proposals/issues/4958) to expose AST access and an [unmerged PR](https://github.com/godotengine/godot/pull/104417) for a `--script-dump-ast` CLI flag, but neither provides a runtime API usable by addons. As of Godot 4.7.2 (and the 4.8 betas) both are still open, and no release exposes a parser API, a line-execution hook, or built-in coverage.
 
 Building a custom engine module would give full parser access, but that requires every user to compile a custom Godot build, which isn't viable for a distributed addon.
 
@@ -31,8 +31,8 @@ The tokenizer was cross-referenced against Godot's `gdscript_tokenizer.h` token 
 
 ## Requirements
 
-- Godot 4.6+
-- GUT 9.x+
+- Godot 4.6+ (tested on 4.6.2 and 4.7.2)
+- GUT 9.x+ (tested on 9.6.1 with Godot 4.6 and 9.7.1 with Godot 4.7; GUT 9.7 requires Godot 4.7)
 
 ## Installation
 
@@ -63,6 +63,7 @@ Create a `.gutcheck.json` file in your project root:
 | `fail_on_skipped` | `bool` | `false` | Post-run hook sets exit code 1 if any script could not be instrumented (e.g. a script that fails to compile when instrumented, or a hook script that is executing during instrumentation) |
 | `cobertura_output` | `String` | `""` | Path to write Cobertura XML. Empty string disables Cobertura export |
 | `merge_inputs` | `Array[String]` | `[]` | Additional LCOV tracefiles to merge with this run's coverage into `lcov_output` (e.g. parallel/sharded test runs). Empty disables merging |
+| `instrument_tool_scripts` | `bool` | `false` | Instrument `@tool` scripts too. By default they are left out of coverage (they also run in the editor); left-out tool scripts are not counted as skipped |
 
 ## GUT Integration
 
@@ -306,21 +307,53 @@ addons/gut_check/
   gut_check_plugin.gd   # EditorPlugin registration
 ```
 
+## How we know it's correct
+
+The test suite doesn't just compare GUTCheck's output against values someone
+wrote down. The main checks don't depend on hand-written expected numbers:
+
+- **Differential fuzzing** (`test/test_fuzz_differential.gd`). A seeded
+  generator writes random valid GDScript (nested if/elif/else, for, while,
+  match, ternaries, multiline headers, semicolons, lambdas, typed loops) in
+  which every statement appends its own line number to a trace. Running the
+  *uninstrumented* program measures how many times each line really ran. The
+  instrumented program must then compile, produce the identical trace, and
+  report exactly those counts: per line, per `if`/`for`/`while`/`match`
+  header, and per `if` branch. CI replays 60 fixed seeds (untyped and typed
+  loops); a nightly job tries 400 fresh random seeds, and any failure prints
+  the seed and the program (`GUTCHECK_FUZZ_SEED=<n>` replays it).
+- **Corpus invariants** (`test/test_corpus_invariants.gd`). Every script in
+  GUTCheck and GUT is instrumented and checked: line count unchanged;
+  stripping the probes gives back the original code; probe ids exactly
+  `0..n-1`, each emitted once; and if the original compiles, the instrumented
+  version does too. Point `GUTCHECK_CORPUS_DIR` at your own project to run the
+  text checks on your code.
+- **Annotated oracle fixtures** (`test/test_oracle_fixtures.gd`). Fixture
+  scripts where every code line states what coverage must report
+  (`# cov:3 br:2/1`, `# cov:-` for non-executable, `# fn:1`). An unannotated
+  code line is itself a failure, so each fixture is a complete specification.
+- **Self-coverage**. CI runs the suite with GUTCheck instrumenting its own
+  addon, so its own code has to survive its own transformations.
+
+Planting a bug (swapping the true/false branch counters) is caught by the
+fuzzer (280 mismatches) and the oracle; the fuzzer also found a real bug on its
+first run (see the CHANGELOG).
+
 ## Status
 
 Early release
 
 ### Known Limitations
 
-- **Inner classes** - Scripts containing inner class definitions (`class Foo` inside another script) are instrumented, but `reload()` creates new type identities for inner classes, which can break typed references in other scripts. GUTCheck attempts instrumentation and rolls back on compile failure. If you see type errors after instrumentation, refactor inner classes to separate files with their own `class_name`.
-- **`@tool` scripts** - Scripts marked with `@tool` run in the editor. Instrumenting them can cause unexpected behavior since the modified source executes during editor operations, not just during test runs. Exclude them via `exclude_patterns`.
+- **Inner classes** - Scripts with inner classes (`class Foo` inside another script) are instrumented like any other. The reload keeps state, so the inner class keeps its type identity: instances created before instrumentation still pass `is` checks and run the instrumented code, and typed references in other scripts (`func f(x: Outer.Foo)`) keep working (verified on Godot 4.6.2 and 4.7.2, `test/test_inner_classes.gd`). If an instrumented script still fails to compile, it is rolled back and reported as skipped.
+- **`@tool` scripts** - `@tool` scripts also run inside the editor, so they are left out of coverage by default (detected from their leading annotations; one summary line says how many). Set `instrument_tool_scripts` to `true` to include them, accepting that the instrumented code then also runs during editor operations while tests run.
 - **Autoloads** - Autoload singletons are instantiated before the pre-run hook fires, so their scripts have live instances at hook time. GUTCheck instruments them anyway by reloading with `keep_state`: the singleton keeps its member values, `_ready()` does not re-run, signal connections survive, and from then on the live instance executes the instrumented code, so its coverage is recorded (verified on Godot 4.6.2 and 4.7). Note the default `exclude_patterns` still exclude `**/autoload/**` — remove that pattern to measure scripts living in an `autoload/` directory. Two caveats. Code that ran before the hook (an autoload's `_init()` and `_ready()` at startup) is not counted; those lines only show as covered if tests execute them again. And if an instance is suspended on an `await` when the hook runs, Godot cancels the suspended call during the reload (it warns "Canceling suspended execution") — an autoload sitting in an `await` loop will not resume it, so exclude such scripts if your tests depend on that loop running.
 - **Currently executing scripts** - A script with a function on the call stack while instrumentation runs cannot be hot-reloaded safely, so it is skipped and counts as 0% covered. In a normal GUT run the only script this can affect is a user-written hook script placed inside `source_dirs`; exclude your hook scripts from coverage or accept the skip. Set `fail_on_skipped` to make the coverage gate fail when anything is skipped.
-- **`preload()` references** - If script A does `const B = preload("res://b.gd")`, Godot resolves that reference at parse time. The `load()` + `reload()` approach updates the cached script object in place, so preloaded references should pick up the instrumented version. However, if Godot has already compiled and cached the bytecode for A before the hook runs, the reference may point to the original. This has worked in testing but may have edge cases in large projects.
+- **`preload()` references** - `const B = preload("res://b.gd")` resolved before instrumentation still runs the instrumented code: the reload updates the cached script object in place, and the constant names that same object. Pinned by `test/test_preload_references.gd` (a script outside `source_dirs` resolves its preload and calls through it before the hook; its later calls are counted exactly).
 - **Static variables** - GDScript static variables persist across test runs. GUTCheck's own collector uses static state and clears it between runs, but if your instrumented scripts have static variables, their state carries over as it normally would.
-- **Typed `for` loops** - Instrumenting a `for` loop wraps its iterable in a collector call, and GDScript can't preserve the iterable's element type through that call — so the loop variable becomes `Variant`. A body that infers a type from it, like `for node in get_children(): var pos := node.position`, then fails to compile (`:=` can't infer from `Variant`). When this happens GUTCheck automatically retries the file with conservative instrumentation (the `for` headers are left un-instrumented and excluded from coverage) so the rest of the file is still measured.
-- **Compilation failures** - If instrumentation still produces source that won't compile after the conservative retry, the script is rolled back and skipped: the original source is restored and a warning is logged. Skipped scripts still appear in the summary and exports as 0% covered, so a skip lowers the total instead of silently inflating it.
-- **Performance** - Each instrumented line adds one static function call. Each branch point adds one call that checks truthiness. Should be negligible for test runs but hasn't been benchmarked beyond ~50 scripts w/ ~900 tests.
+- **Typed `for` loops** - Instrumenting a `for` loop normally wraps its iterable in a collector call, and GDScript can't preserve the element type through that call, so the loop variable becomes `Variant`. A body that infers a type from it, like `for node in get_children(): var pos := node.position`, then fails to compile. GUTCheck retries such a file conservatively: each `for` header gets a separate line probe in front of it (`GUTCheckCollector.hit(...);for node in get_children():`), which keeps the type, evaluates the iterable once, and still counts how often the loop was reached. Only the loop's empty/non-empty branch pair can't be measured that way; it is left out of branch coverage (not reported as 0).
+- **Compilation failures** - If instrumentation produces source that won't compile even after the conservative retry, the script is rolled back and skipped: the original source is restored and a warning is logged. Skipped scripts still appear in the summary and exports as 0% covered, so a skip lowers the total instead of silently inflating it.
+- **Performance** - Each instrumented line adds one static function call; each branch point adds one call that checks truthiness. On a real game project (79 source scripts including 9 autoloads, 2,199 GUT tests) GUTCheck added 14% to the test run's wall time (55.3s to 63.1s, median of 3, Godot 4.7.2). Measure your own project with `tools/benchmark.sh <project_dir>`.
 
 ## License
 

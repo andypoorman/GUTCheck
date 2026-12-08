@@ -4,6 +4,7 @@
 /.github/         export-ignore
 /docs/            export-ignore
 /test/            export-ignore
+/tools/           export-ignore
 /project.godot    export-ignore
 /.gutcheck.json   export-ignore
 /.gutconfig*.json export-ignore
