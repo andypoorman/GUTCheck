@@ -1828,6 +1828,34 @@ func test_is_excluded_multiple_patterns():
 func test_is_excluded_empty_patterns():
 	assert_false(GUTCheckCoverageComputer.is_excluded("res://anything.gd", []))
 
+# is_tool_script_source (see also test_tool_scripts.gd)
+
+func test_is_tool_script_source_detects_annotation_forms():
+	var yes := [
+		"@tool\nextends Node\n",
+		"@tool extends Node\n",
+		"# comment\n\n@tool\nextends Node\n",
+		"@icon(\"res://i.svg\")\n@tool\nextends Node\n",
+		"@icon(\"res://i.svg\") @tool extends Node\n",
+		"@static_unload\n@tool\nclass_name Foo\n",
+	]
+	for src in yes:
+		assert_true(GUTCheckCoverageComputer.is_tool_script_source(src), src.c_escape())
+
+
+func test_is_tool_script_source_ignores_non_tool_scripts():
+	var no := [
+		"extends Node\n",
+		"extends Node\n@tool\n",
+		"extends Node\nvar s := \"@tool\"\n",
+		"# @tool in a comment\nextends Node\n",
+		"@icon(\"res://tool.svg\")\nextends Node\n",
+		"@toolbar_thing\nextends Node\n",
+		"",
+	]
+	for src in no:
+		assert_false(GUTCheckCoverageComputer.is_tool_script_source(src), src.c_escape())
+
 func test_is_excluded_exact_match():
 	assert_true(GUTCheckCoverageComputer.is_excluded("res://specific.gd", ["res://specific.gd"]))
 

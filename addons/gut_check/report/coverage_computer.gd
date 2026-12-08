@@ -161,6 +161,37 @@ static func has_inner_classes_in_source(source: String) -> bool:
 	return false
 
 
+## True when [param source]'s leading annotations include @tool. Only the
+## prologue before the first non-annotation statement is read, so a later
+## `@tool` inside a string or comment cannot match.
+static func is_tool_script_source(source: String) -> bool:
+	# Explicitly typed loop variable: GUTCheck instruments its own code, and
+	# `:=` inference from a wrapped iterable fails (see CONTRIBUTING.md).
+	for raw_line: String in source.split("\n"):
+		var line := raw_line.strip_edges()
+		if line.is_empty() or line.begins_with("#"):
+			continue
+		# A prologue line holds annotations, optionally followed by the first
+		# statement: `@tool @icon("res://i.svg") extends Node`.
+		while line.begins_with("@"):
+			var name_end := 1
+			while name_end < line.length() and (line[name_end] == "_" or line[name_end].is_valid_identifier()
+					or line[name_end].is_valid_int()):
+				name_end += 1
+			if line.substr(1, name_end - 1) == "tool":
+				return true
+			var rest := line.substr(name_end)
+			if rest.begins_with("("):
+				var close := rest.find(")")
+				if close < 0:
+					return false
+				rest = rest.substr(close + 1)
+			line = rest.strip_edges()
+		if not line.is_empty():
+			return false  # first real statement: the prologue is over
+	return false
+
+
 ## Check if a path matches any exclusion pattern.
 static func is_excluded(path: String, patterns: Array) -> bool:
 	for pattern: String in patterns:
