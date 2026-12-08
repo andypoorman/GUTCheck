@@ -1349,6 +1349,10 @@ func test_wrap_for_br2_no_in():
 	var result = GUTCheckProbeInjector.wrap_for_br2("for_thing:", 1, GUTCheckProbeAllocator.passthrough(5), [])
 	assert_eq(result, "for_thing:")
 
+func test_prefix_line_probe_leaves_for_header_untouched():
+	var result = GUTCheckProbeInjector.prefix_line_probe("\t\tfor x in typed:", 1, GUTCheckProbeAllocator.passthrough(9))
+	assert_eq(result, "\t\tGUTCheckCollector.hit(1,9);for x in typed:")
+
 
 # ---------------------------------------------------------------------------
 # wrap_match

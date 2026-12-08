@@ -10,14 +10,17 @@ var _classifier = GUTCheckLineClassifier.new()
 ## Instrument a GDScript source string. Returns a GUTCheckInstrumentResult
 ## with the modified source and metadata.
 ##
-## conservative=true skips wrapping `for` loop iterables. Wrapping an iterable
+## conservative=true stops wrapping `for` loop iterables. Wrapping an iterable
 ## routes it through a collector call that returns Variant, which widens the
 ## loop variable's type — so a body like `for x in typed: var y := x.foo()`
 ## fails to compile (`:=` can't infer from Variant). GDScript can't preserve
 ## the element type through any wrapper, so when the normal pass fails to
-## compile we re-run conservatively: the for-loop headers go uninstrumented
-## (and are excluded by the injection check) while everything else is kept,
-## rather than losing the whole file to a rollback.
+## compile we re-run conservatively: each `for` header instead gets a plain
+## line probe as a separate statement in front of it
+## (`GUTCheckCollector.hit(s,p);for x in typed:`), which counts how often the
+## loop is reached without touching the iterable. What that cannot see is
+## whether the iterable was empty, so the loop's empty/non-empty branch pair
+## is dropped (excluded, not reported as zero) while everything else is kept.
 func instrument(source: String, script_id: int, script_path: String = "", conservative: bool = false) -> GUTCheckInstrumentResult:
 	var tokens: Array = _tokenizer.tokenize(source)
 	# The tokenizer can detect an unterminated multiline string but has no
@@ -65,13 +68,16 @@ func instrument(source: String, script_id: int, script_path: String = "", conser
 		if not _is_injectable_line_type(line_info.type):
 			continue
 
-		# Conservative pass: leave `for` headers raw so the loop var keeps its
-		# type. Their probes are simply never allocated.
-		if conservative and line_info.type == GUTCheckScriptMap.LineType.LOOP_FOR:
-			continue
-
 		var indent: String = GUTCheckProbeInjector.get_indent(lines[i])
 		if indent.length() == 0:
+			continue
+
+		# Conservative pass: keep the iterable untouched so the loop variable
+		# keeps its element type; count reaching the loop with a line probe in
+		# front of the header. Its branch probes are never allocated.
+		if conservative and line_info.type == GUTCheckScriptMap.LineType.LOOP_FOR:
+			allocator.begin_line(line_num)
+			result_lines[i] = GUTCheckProbeInjector.prefix_line_probe(lines[i], script_id, allocator)
 			continue
 		# Class-body statements can't take probes (the classifier already
 		# excludes them; this is a safety net against classifier gaps).

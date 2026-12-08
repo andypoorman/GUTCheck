@@ -65,6 +65,15 @@ static func instrument_line(line: String, line_type: GUTCheckScriptMap.LineType,
 ## trailing comment-only segment (`a(); b(); # note`) carry no statement, so
 ## they get NO probe — the probe count here must match the classifier's
 ## statement_count, or probe ids overrun into the next line's allocation.
+## Put a plain line probe in front of a statement as its own `;`-separated
+## statement, leaving the statement itself untouched. GDScript accepts a
+## compound header after `;` (`hit(s,p);for x in xs:`), so this works for
+## `for` headers whose iterable must not be wrapped.
+static func prefix_line_probe(line: String, sid: int, allocator: GUTCheckProbeAllocator) -> String:
+	var indent := get_indent(line)
+	return indent + "GUTCheckCollector.hit(%d,%d);%s" % [sid, allocator.line(), line.substr(indent.length())]
+
+
 static func instrument_semicolon_statements(content: String, sid: int, allocator: GUTCheckProbeAllocator) -> String:
 	var segments: Array[String] = []
 	var current := ""

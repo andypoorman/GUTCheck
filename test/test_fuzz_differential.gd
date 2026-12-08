@@ -123,13 +123,11 @@ func _check_program(seed_value: int, typed_loops: bool) -> Array[String]:
 				if br.size() < 2 or br[0] != body or br[1] != reach - body:
 					problems.append("if at %d: branches should be [%d, %d], got %s" % [header, body, reach - body, br])
 			"for":
-				if conservative:
-					# The conservative retry leaves for-headers uninstrumented
-					# and must then exclude them rather than report a zero.
-					if got_header != -1:
-						problems.append("for at %d: conservative pass should exclude the header, got %d" % [header, got_header])
-				elif got_header != reach:
-					problems.append("for at %d: reached %d times, reported %d" % [header, reach, got_header])
+				# The conservative retry probes the header without wrapping
+				# the iterable, so the reach count holds in both modes.
+				if got_header != reach:
+					problems.append("for at %d: reached %d times, reported %d%s" % [
+						header, reach, got_header, " (conservative)" if conservative else ""])
 			"while":
 				var want_eval: int = reach + counts.get(c.body, 0)
 				if got_header != want_eval:
