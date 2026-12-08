@@ -5,16 +5,17 @@ are pure GDScript, so the only tool you need is Godot itself.
 
 ## Prerequisites
 
-- Godot 4.6+ (CI tests against 4.6.2 and 4.7.0)
+- Godot 4.6+ (CI tests Godot 4.6.2 with GUT 9.6.1, and Godot 4.7.2 with GUT 9.7.1)
 
 ## Dev setup
 
 GUT is a test dependency and is gitignored. Install it into your checkout:
 
 ```bash
-curl -sL https://github.com/bitwes/Gut/archive/refs/tags/v9.6.0.tar.gz | tar xz
-cp -r Gut-9.6.0/addons/gut addons/gut
-rm -rf Gut-9.6.0
+# GUT 9.7.x needs Godot 4.7; on Godot 4.6 use 9.6.1 instead.
+curl -sL https://github.com/bitwes/Gut/archive/refs/tags/v9.7.1.tar.gz | tar xz
+cp -r Gut-9.7.1/addons/gut addons/gut
+rm -rf Gut-9.7.1
 ```
 
 Then import the project once so Godot registers the plugins and resources:
