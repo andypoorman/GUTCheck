@@ -75,25 +75,28 @@ static func function_hits(result: GUTCheckInstrumentResult, sid: int) -> Diction
 	return out
 
 
-## Undo instrumentation textually: drop every `GUTCheckCollector.hit(a,b);`
-## prefix and unwrap every `GUTCheckCollector.<fn>(ids..., EXPR)` back to EXPR.
-## If instrumentation only ever inserts probe text, this returns the original
-## source byte for byte. Returns {"source": String, "ids": Array[int]} where
-## ids lists every probe id found, in source order (repeats included).
-static func strip_probes(instrumented: String) -> Dictionary:
+## Undo instrumentation textually: drop every `GUTCheckCollector.hit(sid,p);`
+## prefix and unwrap every `GUTCheckCollector.<fn>(sid, ids..., EXPR)` back to
+## EXPR. Only calls whose first argument is [param sid] are probes, so source
+## that itself mentions GUTCheckCollector (GUTCheck's own code) is left alone.
+## Returns {"source": String, "ids": Array[int]} where ids lists every probe id
+## found, in source order (repeats included).
+static func strip_probes(instrumented: String, sid: int = -1) -> Dictionary:
 	var ids: Array[int] = []
 	var out := ""
 	var i := 0
-	var marker := "GUTCheckCollector."
+	var re := RegEx.new()
+	var sid_pat := str(sid) if sid >= 0 else "\\d+"
+	re.compile("GUTCheckCollector\\.(hit_br2rng|hit_br2|br2rng|hit|br2|br|rng)\\(" + sid_pat + ",")
 	while i < instrumented.length():
-		var at := instrumented.find(marker, i)
-		if at < 0:
+		var m := re.search(instrumented, i)
+		if m == null:
 			out += instrumented.substr(i)
 			break
+		var at := m.get_start()
 		out += instrumented.substr(i, at - i)
-		var name_start := at + marker.length()
-		var paren := instrumented.find("(", name_start)
-		var fn_name := instrumented.substr(name_start, paren - name_start)
+		var fn_name := m.get_string(1)
+		var paren := at + "GUTCheckCollector.".length() + fn_name.length()
 		var close := _matching_paren(instrumented, paren)
 		var args := _split_top_level(instrumented.substr(paren + 1, close - paren - 1))
 		# hit(sid, pid) carries no wrapped expression; everything else wraps
@@ -109,7 +112,7 @@ static func strip_probes(instrumented: String) -> Dictionary:
 		else:
 			# Re-strip the wrapped expression: it can itself contain probes
 			# (a lambda body inside a call argument, a nested ternary).
-			var inner := strip_probes(args[args.size() - 1].trim_prefix(" "))
+			var inner := strip_probes(args[args.size() - 1].trim_prefix(" "), sid)
 			ids.append_array(inner.ids)
 			out += inner.source
 			i = close + 1
