@@ -139,16 +139,33 @@ func _emit_class(xml: PackedStringArray, path: String, script_map, hits: PackedI
 func _emit_method(xml: PackedStringArray, func_info, script_map, hits: PackedInt32Array, context: Dictionary) -> void:
 	var name: String = GUTCheckCoverageComputer.qualified_func_name(func_info)
 
-	xml.append('            <method name="%s" signature="" line-rate="0" branch-rate="0" complexity="0">' % _escape_xml(name))
-	xml.append('              <lines>')
-
+	# Walk the method's lines once to total its rates before emitting the
+	# <method> element, since the rates sit on the opening tag.
+	var method_lines: Array[Dictionary] = []
+	var lines_valid := 0
+	var lines_covered := 0
+	var branches_valid := 0
+	var branches_covered := 0
 	var search_start := GUTCheckCoverageComputer.function_search_start(func_info)
 	for line_num in context.exec_lines:
 		if line_num >= search_start and (func_info.end_line == -1 or line_num <= func_info.end_line):
 			var hit_count := GUTCheckCoverageComputer.context_line_hit_count(
 				line_num, context, hits)
 			var branch_data := _get_branch_data_for_line(line_num, script_map, hits)
-			_emit_line_element(xml, line_num, hit_count, branch_data, "                ")
+			lines_valid += 1
+			if hit_count > 0:
+				lines_covered += 1
+			if not branch_data.is_empty():
+				branches_valid += branch_data.total
+				branches_covered += branch_data.covered
+			method_lines.append({"line_num": line_num, "hit_count": hit_count, "branch_data": branch_data})
+
+	xml.append('            <method name="%s" signature="" line-rate="%s" branch-rate="%s" complexity="0">' % [
+		_escape_xml(name), _rate(lines_covered, lines_valid), _rate(branches_covered, branches_valid)])
+	xml.append('              <lines>')
+
+	for ml in method_lines:
+		_emit_line_element(xml, ml.line_num, ml.hit_count, ml.branch_data, "                ")
 
 	xml.append('              </lines>')
 	xml.append('            </method>')
