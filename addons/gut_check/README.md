@@ -29,8 +29,8 @@ limitations: https://github.com/andypoorman/GUTCheck
 
 ## Requirements
 
-- Godot 4.6+
-- GUT 9.x+
+- Godot 4.6+ (tested on 4.6.2 and 4.7.2)
+- GUT 9.x+ (GUT 9.7 requires Godot 4.7)
 
 ## License
 

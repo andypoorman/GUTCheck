@@ -16,12 +16,14 @@ const DEFAULT_CONFIG := {
 	"fail_on_skipped": false,
 	"cobertura_output": "",
 	"merge_inputs": [],
+	"instrument_tool_scripts": false,
 }
 
 var _config: Dictionary = {}
 var _registry: GUTCheckScriptRegistry
 var _instrumenter: GUTCheckInstrumenter
 var _skipped_scripts: Array[String] = []
+var _tool_scripts: Array[String] = []
 
 
 func _init():
@@ -67,6 +69,8 @@ func instrument_scripts() -> void:
 
 	GUTCheckCollector.clear()
 	_skipped_scripts.clear()
+	_tool_scripts.clear()
+	var include_tool: bool = _config.get("instrument_tool_scripts", false)
 
 	# Phase 1: tokenize, classify, instrument, register with collector.
 	# The instrumenter/tokenizer/classifier instances are alive during this phase.
@@ -75,6 +79,9 @@ func instrument_scripts() -> void:
 	var inner_class_scripts: Array[String] = []
 	for path in source_files:
 		if _is_probe_runtime(path):
+			continue
+		if not include_tool and _is_tool_script(path):
+			_tool_scripts.append(path)
 			continue
 		if _has_inner_classes(path):
 			inner_class_scripts.append(path)
@@ -113,7 +120,17 @@ func instrument_scripts() -> void:
 	for entry in inner_class_entries:
 		_reload_file(entry, executing_paths)
 
+	if not _tool_scripts.is_empty():
+		print("GUTCheck: left %d @tool script(s) out of coverage (they also run in the editor); set \"instrument_tool_scripts\": true to include them" % _tool_scripts.size())
+
 	GUTCheckCollector.enable()
+
+
+## Scripts left out of coverage because they are @tool scripts (and
+## instrument_tool_scripts is off). Not counted as skipped: excluding them is
+## the configured behaviour, like an exclude pattern.
+func get_tool_scripts() -> Array[String]:
+	return _tool_scripts
 
 
 ## Return scripts that were skipped during instrumentation.
@@ -392,6 +409,18 @@ func _is_probe_runtime(path: String) -> bool:
 		if path.ends_with(suffix):
 			return true
 	return false
+
+
+## True if the script is a @tool script. The annotation must precede the
+## class body, so only the leading annotations are inspected (comments and
+## blank lines skipped; `@tool extends Node` on one line counts).
+func _is_tool_script(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return false
+	var source := file.get_as_text()
+	file.close()
+	return GUTCheckCoverageComputer.is_tool_script_source(source)
 
 
 ## Check if a source file contains inner class definitions. Scripts with inner

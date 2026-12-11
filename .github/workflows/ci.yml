@@ -11,14 +11,19 @@ concurrency:
 
 jobs:
   test:
-    name: Test & Coverage (Godot ${{ matrix.godot }})
+    name: Test & Coverage (Godot ${{ matrix.godot }}, GUT ${{ matrix.gut }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        godot: ["4.6.2", "4.7.0"]
+        # GUT 9.7.x requires Godot 4.7; 9.6.x is the newest line for 4.6.
+        include:
+          - godot: "4.6.2"
+            gut: "9.6.1"
+          - godot: "4.7.2"
+            gut: "9.7.1"
     steps:
       - uses: actions/checkout@v4
 
@@ -30,9 +35,9 @@ jobs:
 
       - name: Install GUT
         run: |
-          curl -sL https://github.com/bitwes/Gut/archive/refs/tags/v9.6.0.tar.gz | tar xz
-          cp -r Gut-9.6.0/addons/gut addons/gut
-          rm -rf Gut-9.6.0
+          curl -sL https://github.com/bitwes/Gut/archive/refs/tags/v${{ matrix.gut }}.tar.gz | tar xz
+          cp -r Gut-${{ matrix.gut }}/addons/gut addons/gut
+          rm -rf Gut-${{ matrix.gut }}
 
       - name: Import project
         run: godot --headless --path . --editor --quit
