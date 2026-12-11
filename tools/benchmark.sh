@@ -29,21 +29,29 @@ json.dump(c, open(sys.argv[2], "w"))
 PY
 
 time_run() {  # $1 = -gconfig path; prints seconds and the passing count
-  local start end out
+  local start end out status=0
   start=$(date +%s.%N)
-  out=$("$godot" --headless --path "$project" -s addons/gut/gut_cmdln.gd "-gconfig=$1" 2>&1) || true
+  out=$("$godot" --headless --path "$project" -s addons/gut/gut_cmdln.gd "-gconfig=$1" 2>&1) || status=$?
   end=$(date +%s.%N)
   local passing
   passing=$(printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | grep -Eo 'Passing Tests[[:space:]]+[0-9]+' | grep -Eo '[0-9]+$' | tail -1 || true)
-  echo "$(echo "$end - $start" | bc) ${passing:-0}"
+  # A failed or empty run is not a timing sample: stop and show why.
+  if [ "$status" -ne 0 ] || [ -z "$passing" ] || [ "$passing" -eq 0 ]; then
+    echo "benchmark: run with $1 failed (exit $status, ${passing:-0} passing); last output:" >&2
+    printf '%s\n' "$out" | tail -40 >&2
+    return 1
+  fi
+  echo "$(echo "$end - $start" | bc) $passing"
 }
 
 median() { sort -n | awk '{a[NR]=$1} END {print a[int((NR+1)/2)]}'; }
 
 declare -a with=() without=()
 for ((i = 1; i <= runs; i++)); do
-  read -r t p < <(time_run "$plain_cfg"); without+=("$t"); np=$p
-  read -r t p < <(time_run "$cfg"); with+=("$t"); wp=$p
+  # Plain assignments so `set -e` aborts on a failed run (a process
+  # substitution would swallow time_run's exit status).
+  res=$(time_run "$plain_cfg"); read -r t np <<<"$res"; without+=("$t")
+  res=$(time_run "$cfg"); read -r t wp <<<"$res"; with+=("$t")
   echo "run $i: no coverage ${without[-1]}s ($np passing) | GUTCheck ${with[-1]}s ($wp passing)"
 done
 m0=$(printf '%s\n' "${without[@]}" | median)

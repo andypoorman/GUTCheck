@@ -196,3 +196,17 @@ func test_strip_probes_unwraps_every_collector_form():
 	}
 	for k in cases:
 		assert_eq(Harness.strip_probes(k).source, cases[k], k)
+
+
+func test_strip_probes_ignores_brackets_and_quotes_in_comments():
+	# A comment inside a wrapped multi-line expression must not be read as
+	# syntax: its quote and bracket would otherwise unbalance the scan.
+	var src := "\tfoo(GUTCheckCollector.br(0,1,[\n\t\t1, # don't ) here\n\t\t2]))"
+	assert_eq(Harness.strip_probes(src).source, "\tfoo([\n\t\t1, # don't ) here\n\t\t2])")
+
+
+func test_strip_probes_stops_on_unbalanced_call():
+	# Must terminate (not restart from index 0) and leave the text visibly
+	# unstripped so the round-trip invariant reports it.
+	var src := "\tx = GUTCheckCollector.br(0,1,(a"
+	assert_eq(Harness.strip_probes(src).source, src)

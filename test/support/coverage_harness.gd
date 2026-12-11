@@ -98,6 +98,11 @@ static func strip_probes(instrumented: String, sid: int = -1) -> Dictionary:
 		var fn_name := m.get_string(1)
 		var paren := at + "GUTCheckCollector.".length() + fn_name.length()
 		var close := _matching_paren(instrumented, paren)
+		if close < 0:
+			# Unbalanced: keep the rest verbatim so the round-trip check
+			# reports a mismatch instead of looping from index 0.
+			out += instrumented.substr(at)
+			break
 		var args := _split_top_level(instrumented.substr(paren + 1, close - paren - 1))
 		# hit(sid, pid) carries no wrapped expression; everything else wraps
 		# its LAST argument and returns it unchanged.
@@ -134,6 +139,9 @@ static func _matching_paren(s: String, open: int) -> int:
 				i += quote.length()
 				quote = ""
 				continue
+		elif c == "#":
+			i = _skip_comment(s, i)
+			continue
 		elif c == "\"" or c == "'":
 			quote = c.repeat(3) if s.substr(i, 3) == c.repeat(3) else c
 			i += quote.length()
@@ -146,6 +154,13 @@ static func _matching_paren(s: String, open: int) -> int:
 				return i
 		i += 1
 	return -1
+
+
+## Index of the newline ending the `#` comment that starts at [param at]
+## (or the end of [param s]), so comment text is never read as syntax.
+static func _skip_comment(s: String, at: int) -> int:
+	var nl := s.find("\n", at)
+	return s.length() if nl < 0 else nl
 
 
 ## Split a call's argument text on top-level commas (not inside brackets or
@@ -166,6 +181,9 @@ static func _split_top_level(args: String) -> Array[String]:
 				i += quote.length()
 				quote = ""
 				continue
+		elif c == "#":
+			i = _skip_comment(args, i)
+			continue
 		elif c == "\"" or c == "'":
 			quote = c.repeat(3) if args.substr(i, 3) == c.repeat(3) else c
 			i += quote.length()

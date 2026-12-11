@@ -1838,6 +1838,14 @@ func test_is_tool_script_source_detects_annotation_forms():
 		"@icon(\"res://i.svg\")\n@tool\nextends Node\n",
 		"@icon(\"res://i.svg\") @tool extends Node\n",
 		"@static_unload\n@tool\nclass_name Foo\n",
+		"@icon(\n\t\"res://i.svg\"\n)\n@tool\nextends Node\n",
+		"@icon(\"res://odd).svg\")\n@tool\nextends Node\n",
+		"@icon('res://i.svg') # note (\n@tool\nextends Node\n",
+		"@warning_ignore(\"x\")  # trailing comment\n@tool\nextends Node\n",
+		"@icon (\"res://i.svg\")\n@tool\nextends Node\n",
+		"@icon(\"res://\\\"q).svg\")\n@tool\nextends Node\n",
+		"@export_category((\"a\")) @tool\nextends Node\n",
+		"@icon(\n\t\"res://i.svg\" # path ) here\n)\n@tool\nextends Node\n",
 	]
 	for src in yes:
 		assert_true(GUTCheckCoverageComputer.is_tool_script_source(src), src.c_escape())
@@ -1852,6 +1860,8 @@ func test_is_tool_script_source_ignores_non_tool_scripts():
 		"@icon(\"res://tool.svg\")\nextends Node\n",
 		"@toolbar_thing\nextends Node\n",
 		"",
+		"# only a comment",
+		"@icon(\"res://i.svg\" # never closed",
 	]
 	for src in no:
 		assert_false(GUTCheckCoverageComputer.is_tool_script_source(src), src.c_escape())

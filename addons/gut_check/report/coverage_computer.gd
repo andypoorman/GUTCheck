@@ -162,34 +162,63 @@ static func has_inner_classes_in_source(source: String) -> bool:
 
 
 ## True when [param source]'s leading annotations include @tool. Only the
-## prologue before the first non-annotation statement is read, so a later
-## `@tool` inside a string or comment cannot match.
+## prologue before the first non-annotation token is read, so a later `@tool`
+## inside a string or comment cannot match. Comments, blank lines and
+## annotation argument lists (which may span lines and contain quoted `)`)
+## are skipped.
 static func is_tool_script_source(source: String) -> bool:
-	# Explicitly typed loop variable: GUTCheck instruments its own code, and
-	# `:=` inference from a wrapped iterable fails (see CONTRIBUTING.md).
-	for raw_line: String in source.split("\n"):
-		var line := raw_line.strip_edges()
-		if line.is_empty() or line.begins_with("#"):
-			continue
-		# A prologue line holds annotations, optionally followed by the first
-		# statement: `@tool @icon("res://i.svg") extends Node`.
-		while line.begins_with("@"):
-			var name_end := 1
-			while name_end < line.length() and (line[name_end] == "_" or line[name_end].is_valid_identifier()
-					or line[name_end].is_valid_int()):
+	var n := source.length()
+	var i := 0
+	while i < n:
+		var c := source[i]
+		if c == " " or c == "\t" or c == "\n" or c == "\r" or c == "\\":
+			i += 1
+		elif c == "#":
+			var nl := source.find("\n", i)
+			i = n if nl < 0 else nl
+		elif c == "@":
+			var name_end := i + 1
+			while name_end < n and (source[name_end] == "_" or source[name_end].is_valid_identifier()
+					or source[name_end].is_valid_int()):
 				name_end += 1
-			if line.substr(1, name_end - 1) == "tool":
+			if source.substr(i + 1, name_end - i - 1) == "tool":
 				return true
-			var rest := line.substr(name_end)
-			if rest.begins_with("("):
-				var close := rest.find(")")
-				if close < 0:
-					return false
-				rest = rest.substr(close + 1)
-			line = rest.strip_edges()
-		if not line.is_empty():
+			i = name_end
+			while i < n and (source[i] == " " or source[i] == "\t"):
+				i += 1
+			if i < n and source[i] == "(":
+				i = _skip_annotation_args(source, i)
+				if i < 0:
+					return false  # unclosed argument list
+		else:
 			return false  # first real statement: the prologue is over
 	return false
+
+
+## Index just past the `)` closing the `(` at [param open], skipping string
+## literals and comments; -1 when it never closes.
+static func _skip_annotation_args(source: String, open: int) -> int:
+	var n := source.length()
+	var depth := 0
+	var i := open
+	while i < n:
+		var c := source[i]
+		if c == "\"" or c == "'":
+			i += 1
+			while i < n and source[i] != c:
+				i += 2 if source[i] == "\\" else 1
+		elif c == "#":
+			var nl := source.find("\n", i)
+			i = n if nl < 0 else nl
+			continue
+		elif c == "(":
+			depth += 1
+		elif c == ")":
+			depth -= 1
+			if depth == 0:
+				return i + 1
+		i += 1
+	return -1
 
 
 ## Check if a path matches any exclusion pattern.
