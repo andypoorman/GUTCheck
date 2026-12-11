@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `@tool` scripts are detected from their leading annotations and left out of
+  coverage by default, with one summary line saying how many. New config key
+  `instrument_tool_scripts` (default `false`) includes them. Left-out tool
+  scripts are not counted as skipped.
+- `tools/benchmark.sh <project_dir> [runs]` measures GUTCheck's wall-time
+  overhead on a project's GUT suite (with vs. without the hooks).
+- Test suites that check correctness against independent ground truth rather
+  than hand-written expected values: a differential fuzzer (random programs
+  whose uninstrumented run measures true line counts), corpus invariants over
+  every GUTCheck and GUT script (line count, probe-strip round trip, dense
+  probe ids, compiles-if-original-compiles), and annotated oracle fixtures.
+  A nightly workflow fuzzes 400 fresh random seeds.
+- Regression tests pinning that `preload()` references resolved before
+  instrumentation, and inner classes referenced by type from other scripts,
+  keep working and are measured (Godot 4.6.2 and 4.7.2).
+- CI runs Godot 4.6.2 + GUT 9.6.1 and Godot 4.7.2 + GUT 9.7.1.
 - Scripts with live instances — autoload singletons, or anything instantiated
   before the pre-run hook — are now instrumented instead of being skipped at
   0% covered. The reload keeps instance state: members keep their values,
@@ -17,12 +33,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Typed `for` loops: when the conservative retry is needed, `for` headers now
+  get a separate line probe in front (`hit(...);for x in typed:`) instead of
+  being left unmeasured, so the header reports how often the loop was reached
+  and the loop variable keeps its element type. Only the loop's
+  empty/non-empty branch pair is left out.
 - A script with a function on the call stack during instrumentation (in
   practice: a user-written hook script inside `source_dirs`) is skipped with
   a dedicated warning — hot-reloading it would corrupt the running VM. An
   instance suspended on `await` at hook time has that suspended call canceled
   by the engine during the reload (Godot warns "Canceling suspended
   execution").
+
+### Fixed
+
+- Lines GUTCheck could not instrument are now excluded from coverage instead
+  of being reported as 0 hits. Under the conservative retry every `for` header
+  in the file kept a `DA:<line>,0` record, so loops in files with typed loops
+  showed as permanently uncovered. Found by the differential fuzzer.
 
 ## [0.1.0] - 2026-07-06
 

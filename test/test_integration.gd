@@ -1349,6 +1349,10 @@ func test_wrap_for_br2_no_in():
 	var result = GUTCheckProbeInjector.wrap_for_br2("for_thing:", 1, GUTCheckProbeAllocator.passthrough(5), [])
 	assert_eq(result, "for_thing:")
 
+func test_prefix_line_probe_leaves_for_header_untouched():
+	var result = GUTCheckProbeInjector.prefix_line_probe("\t\tfor x in typed:", 1, GUTCheckProbeAllocator.passthrough(9))
+	assert_eq(result, "\t\tGUTCheckCollector.hit(1,9);for x in typed:")
+
 
 # ---------------------------------------------------------------------------
 # wrap_match
@@ -1823,6 +1827,92 @@ func test_is_excluded_multiple_patterns():
 
 func test_is_excluded_empty_patterns():
 	assert_false(GUTCheckCoverageComputer.is_excluded("res://anything.gd", []))
+
+# is_tool_script_source (see also test_tool_scripts.gd)
+
+func test_is_tool_script_source_detects_annotation_forms():
+	var yes := [
+		"@tool\nextends Node\n",
+		"@tool extends Node\n",
+		"# comment\n\n@tool\nextends Node\n",
+		"@icon(\"res://i.svg\")\n@tool\nextends Node\n",
+		"@icon(\"res://i.svg\") @tool extends Node\n",
+		"@static_unload\n@tool\nclass_name Foo\n",
+		"@icon(\n\t\"res://i.svg\"\n)\n@tool\nextends Node\n",
+		"@icon(\"res://odd).svg\")\n@tool\nextends Node\n",
+		"@icon('res://i.svg') # note (\n@tool\nextends Node\n",
+		"@warning_ignore(\"x\")  # trailing comment\n@tool\nextends Node\n",
+		"@icon (\"res://i.svg\")\n@tool\nextends Node\n",
+		"@icon(\"res://\\\"q).svg\")\n@tool\nextends Node\n",
+		"@export_category((\"a\")) @tool\nextends Node\n",
+		"@icon(\n\t\"res://i.svg\" # path ) here\n)\n@tool\nextends Node\n",
+	]
+	for src in yes:
+		assert_true(GUTCheckCoverageComputer.is_tool_script_source(src), src.c_escape())
+
+
+func test_is_tool_script_source_ignores_non_tool_scripts():
+	var no := [
+		"extends Node\n",
+		"extends Node\n@tool\n",
+		"extends Node\nvar s := \"@tool\"\n",
+		"# @tool in a comment\nextends Node\n",
+		"@icon(\"res://tool.svg\")\nextends Node\n",
+		"@toolbar_thing\nextends Node\n",
+		"",
+		"# only a comment",
+		"@icon(\"res://i.svg\" # never closed",
+	]
+	for src in no:
+		assert_false(GUTCheckCoverageComputer.is_tool_script_source(src), src.c_escape())
+
+func test_is_tool_script_source_unclosed_annotation_args():
+	# An annotation whose argument list never closes on its line ends the
+	# prologue scan without a match.
+	assert_false(GUTCheckCoverageComputer.is_tool_script_source("@icon(\"res://i.svg\"\n@tool\nextends Node\n"))
+
+
+# Conservative instrumentation of typed for-loops (see also test_declined_lines.gd,
+# which runs the result; these run in this collector-free file so the
+# instrumenter's own lines count toward self-coverage).
+
+const _TYPED_FOR_SRC := "extends RefCounted\n\nfunc go(xs: Array[int]) -> int:\n\tvar total := 0\n\tfor x in xs:\n\t\ttotal += x\n\treturn total\n"
+
+
+func test_conservative_for_header_gets_prefix_line_probe():
+	var result := _instrumenter.instrument(_TYPED_FOR_SRC, 7201, "", true)
+	var header: String = result.source.split("\n")[4]
+	assert_string_starts_with(header, "\tGUTCheckCollector.hit(7201,")
+	assert_string_ends_with(header, ";for x in xs:", "iterable left untouched")
+	assert_true(result.script_map.probe_to_line.values().has(5), "header has a line probe")
+	assert_false(result.script_map.lines[5].excluded, "measured header is not excluded")
+
+
+func test_normal_for_header_wraps_iterable():
+	var result := _instrumenter.instrument(_TYPED_FOR_SRC, 7202)
+	var header: String = result.source.split("\n")[4]
+	assert_false(header.ends_with(";for x in xs:"), "normal pass wraps the iterable instead")
+
+
+func test_exclude_unmeasurable_lines_marks_probe_less_lines():
+	var result := _instrumenter.instrument(
+		"extends RefCounted\n\nfunc go() -> int:\n\tvar a := 1\n\tvar b := 2\n\treturn a + b\n", 7203)
+	var map: GUTCheckScriptMap = result.script_map
+	for pid in map.probe_to_line.keys():
+		if map.probe_to_line[pid] == 5:
+			map.probe_to_line.erase(pid)
+	_instrumenter._exclude_unmeasurable_lines(map)
+	assert_true(map.lines[5].excluded)
+	assert_false(map.lines[4].excluded)
+	assert_false(map.get_executable_lines_sorted().has(5), "excluded line leaves the executable set")
+
+
+func test_exclude_unmeasurable_lines_keeps_fully_probed_map():
+	var result := _instrumenter.instrument(_TYPED_FOR_SRC, 7204, "", true)
+	var before: Array = result.script_map.get_executable_lines_sorted()
+	_instrumenter._exclude_unmeasurable_lines(result.script_map)
+	assert_eq(result.script_map.get_executable_lines_sorted(), before)
+
 
 func test_is_excluded_exact_match():
 	assert_true(GUTCheckCoverageComputer.is_excluded("res://specific.gd", ["res://specific.gd"]))

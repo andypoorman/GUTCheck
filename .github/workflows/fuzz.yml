@@ -1,0 +1,49 @@
+name: Nightly fuzz
+
+# The CI suite replays a fixed set of fuzz seeds so every build is
+# deterministic. This job explores fresh random seeds each night; a failure
+# prints the seed and the generated program, and GUTCHECK_FUZZ_SEED=<seed>
+# replays it locally.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: "Number of random seeds"
+        default: "400"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Random-seed fuzz (Godot 4.7.2)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Godot
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: "4.7.2"
+          use-dotnet: false
+
+      - name: Install GUT
+        run: |
+          curl -sL https://github.com/bitwes/Gut/archive/refs/tags/v9.7.1.tar.gz | tar xz
+          cp -r Gut-9.7.1/addons/gut addons/gut
+          rm -rf Gut-9.7.1
+
+      - name: Import project
+        run: godot --headless --path . --editor --quit
+
+      - name: Fuzz
+        env:
+          GUTCHECK_FUZZ_SEEDS: ${{ github.event.inputs.seeds || '400' }}
+        run: |
+          godot --headless --path . \
+            -s addons/gut/gut_cmdln.gd \
+            -gconfig=.gutconfig.json \
+            -gselect=test_fuzz_differential

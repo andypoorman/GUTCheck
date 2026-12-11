@@ -22,6 +22,11 @@ var indent_level: int = 0
 ## single-line statements; greater when the statement spans lines via
 ## parentheses or backslash continuations).
 var last_physical_line: int = 0
+## Set by the instrumenter when an otherwise-executable line ended up with no
+## probe at all (no line probe and no branch probe) — e.g. a `for` header left
+## raw by the conservative retry. Such a line cannot be measured, so it is
+## excluded from coverage instead of being reported as a permanent zero.
+var excluded: bool = false
 
 func _init(p_line: int, p_type: int, p_func: String = "", p_class: String = ""):
 	line_number = p_line
@@ -31,7 +36,8 @@ func _init(p_line: int, p_type: int, p_func: String = "", p_class: String = ""):
 	last_physical_line = p_line
 
 func is_executable() -> bool:
-	return type != GUTCheckScriptMap.LineType.NON_EXECUTABLE \
+	return not excluded \
+		and type != GUTCheckScriptMap.LineType.NON_EXECUTABLE \
 		and type != GUTCheckScriptMap.LineType.CONTINUATION \
 		and type != GUTCheckScriptMap.LineType.FUNC_DEF \
 		and type != GUTCheckScriptMap.LineType.CLASS_DEF \
