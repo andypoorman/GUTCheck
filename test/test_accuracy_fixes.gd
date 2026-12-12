@@ -999,6 +999,7 @@ func test_reload_file_retries_conservatively_on_failure():
 	var entry := {
 		"path": "res://typed_for2.gd",
 		"source": normal.source,
+		"original_source": bad,
 		"script": script,
 		"script_id": 9442,
 		"probe_count": normal.probe_count,

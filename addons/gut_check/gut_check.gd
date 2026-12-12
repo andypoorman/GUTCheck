@@ -51,12 +51,60 @@ func load_config(path: String = DEFAULT_CONFIG_PATH) -> Dictionary:
 		push_warning("GUTCheck: Error parsing config: %s" % json.get_error_message())
 		return _config
 
+	if not (json.data is Dictionary):
+		push_warning("GUTCheck: Config root in %s must be a JSON object — using defaults" % path)
+		return _config
+
 	var user_config: Dictionary = json.data
 	for key: String in user_config:
 		if not DEFAULT_CONFIG.has(key):
 			push_warning("GUTCheck: Unknown config key '%s' in %s (typo?)" % [key, path])
-	_config.merge(user_config, true)
+			continue
+		var value: Variant = user_config[key]
+		if not _accept_config_value(key, value, path):
+			continue
+		if DEFAULT_CONFIG[key] is float:
+			value = float(value)
+			if key == "coverage_target" and (value < 0.0 or value > 100.0):
+				# Clamp rather than fall back to the default: the default (0)
+				# would silently disable the gate, hiding the config mistake.
+				push_warning("GUTCheck: coverage_target %s is outside 0-100 in %s — clamping" % [str(value), path])
+				value = clampf(value, 0.0, 100.0)
+		_config[key] = value
 	return _config
+
+
+## True when a user-supplied config value has a usable type for `key`.
+## Warns and returns false otherwise, so a mistyped value degrades to the
+## default with a clear message instead of a typed-assignment script error.
+func _accept_config_value(key: String, value: Variant, path: String) -> bool:
+	var expected: Variant = DEFAULT_CONFIG[key]
+	if expected is float:
+		if value is float or value is int:
+			return true
+		return _reject_config_value(key, "a number", value, path)
+	if expected is bool:
+		if value is bool:
+			return true
+		return _reject_config_value(key, "true or false", value, path)
+	if expected is String:
+		if value is String:
+			return true
+		return _reject_config_value(key, "a string", value, path)
+	if expected is Array:
+		if not (value is Array):
+			return _reject_config_value(key, "an array of strings", value, path)
+		for item in value:
+			if not (item is String):
+				return _reject_config_value(key, "an array of strings", item, path)
+		return true
+	return true
+
+
+func _reject_config_value(key: String, expected: String, value: Variant, path: String) -> bool:
+	push_warning("GUTCheck: Config key '%s' in %s must be %s, got %s — using default" % [
+		key, path, expected, type_string(typeof(value))])
+	return false
 
 
 ## Discover and instrument all source scripts based on config.
@@ -66,6 +114,14 @@ func load_config(path: String = DEFAULT_CONFIG_PATH) -> Dictionary:
 func instrument_scripts() -> void:
 	if _config.is_empty():
 		load_config()
+
+	# Phase 2 nulls the pipeline (see below), so recreate it when this
+	# instance is reused for another run. Each run starts from a fresh
+	# registry so script ids stay aligned with the collector, which is
+	# cleared below.
+	if _instrumenter == null:
+		_registry = GUTCheckScriptRegistry.new()
+		_instrumenter = GUTCheckInstrumenter.new()
 
 	GUTCheckCollector.clear()
 	_skipped_scripts.clear()
@@ -328,11 +384,36 @@ func gate_failures() -> Array[String]:
 
 	var target: float = _config.get("coverage_target", 0.0)
 	if target > 0.0:
-		var report := _build_coverage_report()
-		if report.total_line_pct < target:
-			failures.append("line coverage %.1f%% is below target %.1f%%" % [report.total_line_pct, target])
+		var merge_inputs: Array = _config.get("merge_inputs", [])
+		if merge_inputs.is_empty():
+			var report := _build_coverage_report()
+			if report.total_line_pct < target:
+				failures.append("line coverage %.1f%% is below target %.1f%%" % [report.total_line_pct, target])
+		else:
+			# In a sharded run one shard's live coverage says nothing about
+			# the suite — gate on the same merged totals export_coverage()
+			# writes, or a shard that covers its own slice well would pass a
+			# target the combined run misses (and vice versa).
+			var merged_pct := _merged_line_pct(merge_inputs)
+			if merged_pct < target:
+				failures.append("merged line coverage %.1f%% is below target %.1f%% (this run + %d merge input(s))" % [
+					merged_pct, target, merge_inputs.size()])
 
 	return failures
+
+
+## Total line coverage of this run's collector data combined with the
+## merge_inputs tracefiles — the same merge export_coverage() produces.
+func _merged_line_pct(merge_inputs: Array) -> float:
+	var merger := GUTCheckLcovMerger.new()
+	merger.add_content(GUTCheckLcovExporter.new().generate_lcov())
+	for input_path in merge_inputs:
+		# Unreadable inputs are already surfaced by export_coverage(); the
+		# gate just evaluates whatever can be merged.
+		merger.add_file(input_path)
+	var parsed: Dictionary = GUTCheckCoverageComputer.parse_lcov_content(
+		merger.generate_merged(), ProjectSettings.globalize_path("res://"))
+	return parsed.get("_total_percentage", 0.0)
 
 
 func _discover_source_files() -> Array[String]:
@@ -493,6 +574,7 @@ func _prepare_file(path: String) -> Dictionary:
 	return {
 		"path": path,
 		"source": result.source,
+		"original_source": source,
 		"script": script,
 		"script_id": script_id,
 		"probe_count": result.probe_count,
@@ -517,7 +599,11 @@ func _capture_executing_script_paths() -> Dictionary:
 func _reload_file(entry: Dictionary, executing_paths: Dictionary = {}) -> void:
 	var path: String = entry.path
 	var script: GDScript = entry.script
-	var original_source: String = script.source_code
+	# Restore from the on-disk text _prepare_file read, not from
+	# script.source_code: when an instance is reused for a second run, the
+	# script object still holds the previous run's instrumented source, whose
+	# probes reference script ids the collector no longer has.
+	var original_source: String = entry.original_source
 
 	# Never hot-reload a script whose function is currently executing — the
 	# running frame's bytecode and members are replaced under it.

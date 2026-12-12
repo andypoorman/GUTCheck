@@ -482,3 +482,41 @@ func test_all_lines_covered_produces_rate_one():
 	var xml = exporter.generate_cobertura()
 
 	assert_string_contains(xml, 'line-rate="1.0000"')
+
+
+func test_method_rates_reflect_coverage():
+	# <method> elements previously hardcoded line-rate="0" branch-rate="0",
+	# so Cobertura consumers that render method-level rates (Jenkins, some
+	# GitLab/Azure views) showed 0% for every function.
+	var script_map = GUTCheckScriptMap.new()
+	script_map.path = "res://rates.gd"
+
+	var covered = GUTCheckFunctionInfo.new("covered_func", 1)
+	covered.end_line = 3
+	script_map.functions.append(covered)
+	var uncovered = GUTCheckFunctionInfo.new("uncovered_func", 5)
+	uncovered.end_line = 7
+	script_map.functions.append(uncovered)
+
+	script_map.lines[1] = GUTCheckLineInfo.new(
+		1, GUTCheckScriptMap.LineType.FUNC_DEF, "covered_func")
+	script_map.lines[2] = GUTCheckLineInfo.new(
+		2, GUTCheckScriptMap.LineType.EXECUTABLE, "covered_func")
+	script_map.lines[3] = GUTCheckLineInfo.new(
+		3, GUTCheckScriptMap.LineType.EXECUTABLE, "covered_func")
+	script_map.lines[5] = GUTCheckLineInfo.new(
+		5, GUTCheckScriptMap.LineType.FUNC_DEF, "uncovered_func")
+	script_map.lines[6] = GUTCheckLineInfo.new(
+		6, GUTCheckScriptMap.LineType.EXECUTABLE, "uncovered_func")
+	GUTCheckProbeAllocator.assign_all(script_map)
+
+	GUTCheckCollector.register_script(0, "res://rates.gd", script_map.probe_count, script_map)
+	GUTCheckCollector.enable()
+	GUTCheckCollector.hit(0, 0)  # line 2 only: covered_func is 1/2 lines
+	GUTCheckCollector.disable()
+
+	var exporter = GUTCheckCoberturaExporter.new()
+	var xml = exporter.generate_cobertura()
+
+	assert_string_contains(xml, '<method name="covered_func" signature="" line-rate="0.5000"')
+	assert_string_contains(xml, '<method name="uncovered_func" signature="" line-rate="0.0000"')

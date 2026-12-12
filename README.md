@@ -12,7 +12,7 @@ GUTCheck instruments your GDScript source files at runtime, tracks which lines a
 GUTCheck includes a GDScript tokenizer and statement-level parser written entirely in GDScript. The pipeline:
 
 1. **Tokenize** - Lexes GDScript source into tokens, handling strings (single, double, triple-quoted, raw, StringName, NodePath), comments, annotations, operators, keywords, number literals (hex, binary, octal, scientific, underscores), indentation tracking, line continuations, and multiline expressions.
-2. **Classify** - Each source line is classified as executable, branch (`if`/`elif`/`else`), loop (`for`/`while`), match pattern, function def, class def, property accessor, or non-executable (comments, blanks, `class_name`, `extends`, `signal`, `enum`, `const` with literals, annotations).
+2. **Classify** - Each source line is classified as executable, branch (`if`/`elif`/`else`), loop (`for`/`while`), match pattern, function def, class def, property accessor, or non-executable (comments, blanks, `class_name`, `extends`, `signal`, `enum`, `const` declarations, annotations).
 3. **Instrument** - Source-to-source transformation injects coverage probes while preserving line numbers exactly. Simple statements get a semicolon-prepended `hit()` call. Compound statements (`if`, `while`, `for`, `match`) get their condition/iterable wrapped so the probe doesn't break syntax.
 4. **Collect** - As tests run, probes call static methods on `GUTCheckCollector` which records hits in `PackedInt32Array` for fast indexed access.
 5. **Export** - Generates standard LCOV tracefiles with function records (`FN`/`FNDA`), branch records (`BRDA`/`BRF`/`BRH`), and line records (`DA`). Optionally exports Cobertura XML.
@@ -59,7 +59,7 @@ Create a `.gutcheck.json` file in your project root:
 | `source_dirs` | `Array[String]` | `["res://"]` | Directories to scan for source scripts to instrument |
 | `exclude_patterns` | `Array[String]` | `["**/test_*.gd", "**/addons/**", "**/autoload/**"]` | Glob patterns for files to exclude from coverage |
 | `lcov_output` | `String` | `"res://coverage.lcov"` | Path to write the LCOV tracefile |
-| `coverage_target` | `float` | `0` | Minimum coverage percentage (0-100). Post-run hook sets exit code 1 if not met |
+| `coverage_target` | `float` | `0` | Minimum line-coverage percentage (0-100; out-of-range values are clamped). Post-run hook sets exit code 1 if not met. With `merge_inputs`, the gate evaluates the merged totals |
 | `fail_on_skipped` | `bool` | `false` | Post-run hook sets exit code 1 if any script could not be instrumented (e.g. a script that fails to compile when instrumented, or a hook script that is executing during instrumentation) |
 | `cobertura_output` | `String` | `""` | Path to write Cobertura XML. Empty string disables Cobertura export |
 | `merge_inputs` | `Array[String]` | `[]` | Additional LCOV tracefiles to merge with this run's coverage into `lcov_output` (e.g. parallel/sharded test runs). Empty disables merging |
@@ -98,8 +98,15 @@ extends GutHookScript
 func run():
     var gut_check = GUTCheck.new()
     gut_check.load_config()
-    gut_check.export_coverage()
+    # Print before exporting: the summary's delta compares against the
+    # previous run's file, which export_coverage() overwrites.
     gut_check.print_summary(gut.logger)
+    gut_check.export_coverage()
+    gut_check.export_cobertura()
+    for reason in gut_check.gate_failures():
+        gut.logger.warn("GUTCheck: " + reason)
+    if not gut_check.is_coverage_passing():
+        set_exit_code(1)
     # ... your other post-run logic
 ```
 
@@ -134,7 +141,7 @@ while running:                while GUTCheckCollector.hit_br2(0,9,10,11,running)
 match state:                  match GUTCheckCollector.br(0,12,state):
 ```
 
-`hit_br2()` records the line probe plus the true- or false-branch probe depending on the condition's truthiness; `hit_br2rng()` does the same keyed on whether the iterable is empty. `br()` records a single hit for a `match` subject. (When only one side of a branch is measurable, the simpler `br()` / `rng()` forms are emitted instead.) All return the value unchanged, so there's no semantic change to your code.
+`hit_br2()` records the line probe plus the true- or false-branch probe depending on the condition's truthiness; `hit_br2rng()` does the same keyed on whether the iterable is empty — for an iterable whose emptiness can't be checked without consuming it (a custom `_iter_init` object), it records the line and no branch, and a loop that only ever saw such iterables has its branch pair excluded from branch coverage rather than reported as permanently uncovered. `br()` records a single hit for a `match` subject. (When a branch pair can't be wrapped — no block colon, or only one side present — the simpler `br()` / `rng()` forms record just the line hit, and that branch pair is excluded from branch coverage.) All return the value unchanged, so there's no semantic change to your code.
 
 **`else:` and match patterns** can't have their header wrapped (they're not expressions). When the body is a block, coverage is inferred from the block's first line; when the body is inline (`else: x()` or `"up": return v`), a probe is injected after the colon so the branch only counts when the body actually runs:
 ```gdscript
@@ -159,7 +166,7 @@ Post a coverage summary as a PR comment using just `gh` and `GITHUB_TOKEN`:
 
 ```yaml
 - name: Run tests
-  run: godot --headless --path . -s addons/gut/gut_cmdln.gd
+  run: godot --headless --path . -s addons/gut/gut_cmdln.gd -gexit
 
 - name: Post coverage comment
   if: always() && github.event_name == 'pull_request'
@@ -182,12 +189,13 @@ Requires `pull-requests: write` permission on the job.
 
 ```yaml
 - name: Run tests with coverage
-  run: godot --headless -s addons/gut/gut_cmdln.gd -gexit
+  run: godot --headless --path . -s addons/gut/gut_cmdln.gd -gexit
 
 - name: Upload coverage
-  uses: codecov/codecov-action@v4
+  uses: codecov/codecov-action@v5
   with:
     files: coverage.lcov
+    disable_search: true
     token: ${{ secrets.CODECOV_TOKEN }}
 ```
 
@@ -214,24 +222,38 @@ Hit counts for matching file/line/branch records are summed, and the `LF`/`LH`/`
 
 ## Output Format
 
-GUTCheck generates standard LCOV tracefiles with line, function, and branch coverage. Example:
+GUTCheck generates standard LCOV tracefiles with line, function, and branch coverage. Real output for a `player.gd` whose `move()` ran three times (twice with a positive delta, once with zero) while `take_damage()` never ran:
+
+```gdscript
+extends RefCounted            # 1
+
+var health := 100             # 3
+
+func move(delta: float) -> float:      # 5
+	if delta > 0.0:           # 6
+		health += 1           # 7
+	return delta              # 8
+
+func take_damage(amount: int) -> void: # 12
+	health -= amount          # 13
+	print(health)             # 14
+```
 
 ```
 TN:
 SF:/absolute/path/to/player.gd
 FN:5,move
-FN:12,take_damage
 FNDA:3,move
+FN:12,take_damage
 FNDA:0,take_damage
 FNF:2
 FNH:1
-BRDA:6,0,0,3
+BRDA:6,0,0,2
 BRDA:6,0,1,1
-BRDA:9,0,2,0
-BRF:3
+BRF:2
 BRH:2
 DA:6,3
-DA:7,3
+DA:7,2
 DA:8,3
 DA:13,0
 DA:14,0
@@ -296,6 +318,8 @@ addons/gut_check/
     coverage_collector.gd  # Static hit counter (PackedInt32Array)
   report/
     coverage_computer.gd   # Coverage math, LCOV parsing, line-range formatting
+  util/
+    path_util.gd           # Path normalization and file-write helpers
   export/
     lcov_exporter.gd       # Generates LCOV tracefiles with FN/FNDA/BRDA/DA records
     lcov_merger.gd         # Merges multiple LCOV tracefiles (e.g., parallel test runs)
@@ -348,7 +372,9 @@ Early release
 - **Inner classes** - Scripts with inner classes (`class Foo` inside another script) are instrumented like any other. The reload keeps state, so the inner class keeps its type identity: instances created before instrumentation still pass `is` checks and run the instrumented code, and typed references in other scripts (`func f(x: Outer.Foo)`) keep working (verified on Godot 4.6.2 and 4.7.2, `test/test_inner_classes.gd`). If an instrumented script still fails to compile, it is rolled back and reported as skipped.
 - **`@tool` scripts** - `@tool` scripts also run inside the editor, so they are left out of coverage by default (detected from their leading annotations; one summary line says how many). Set `instrument_tool_scripts` to `true` to include them, accepting that the instrumented code then also runs during editor operations while tests run.
 - **Autoloads** - Autoload singletons are instantiated before the pre-run hook fires, so their scripts have live instances at hook time. GUTCheck instruments them anyway by reloading with `keep_state`: the singleton keeps its member values, `_ready()` does not re-run, signal connections survive, and from then on the live instance executes the instrumented code, so its coverage is recorded (verified on Godot 4.6.2 and 4.7). Note the default `exclude_patterns` still exclude `**/autoload/**` — remove that pattern to measure scripts living in an `autoload/` directory. Two caveats. Code that ran before the hook (an autoload's `_init()` and `_ready()` at startup) is not counted; those lines only show as covered if tests execute them again. And if an instance is suspended on an `await` when the hook runs, Godot cancels the suspended call during the reload (it warns "Canceling suspended execution") — an autoload sitting in an `await` loop will not resume it, so exclude such scripts if your tests depend on that loop running.
-- **Currently executing scripts** - A script with a function on the call stack while instrumentation runs cannot be hot-reloaded safely, so it is skipped and counts as 0% covered. In a normal GUT run the only script this can affect is a user-written hook script placed inside `source_dirs`; exclude your hook scripts from coverage or accept the skip. Set `fail_on_skipped` to make the coverage gate fail when anything is skipped.
+- **Currently executing scripts** - A script with a function on the call stack while instrumentation runs cannot be hot-reloaded safely, so it is skipped and counts as 0% covered. The guard sees only the main thread's call stack (Godot has no API to inspect other threads), so in a single-threaded GUT run the only script this can affect is a user-written hook script placed inside `source_dirs`; exclude your hook scripts from coverage or accept the skip. Set `fail_on_skipped` to make the coverage gate fail when anything is skipped.
+- **Threads** - Two separate hazards. Collection: the collector's probes are not thread-safe — instrumented code running on a `Thread` or `WorkerThreadPool` during tests can lose or corrupt hit counts. Instrumentation: a script executing on a background thread when the pre-run hook fires is invisible to the executing-scripts guard above, and reloading it mid-call can corrupt the VM (wrong return values, bytecode errors, crashes). Don't start threads that run `source_dirs` scripts before the pre-run hook, or exclude those scripts via `exclude_patterns`.
+- **Custom iterators** - A `for` loop over an object implementing `_iter_init`/`_iter_next` can't have its emptiness checked without consuming it, so no empty/non-empty branch is recorded for such an execution. A loop that only ever iterates custom objects has its branch pair excluded from branch coverage (not reported as permanently uncovered); its line and body coverage are unaffected.
 - **`preload()` references** - `const B = preload("res://b.gd")` resolved before instrumentation still runs the instrumented code: the reload updates the cached script object in place, and the constant names that same object. Pinned by `test/test_preload_references.gd` (a script outside `source_dirs` resolves its preload and calls through it before the hook; its later calls are counted exactly).
 - **Static variables** - GDScript static variables persist across test runs. GUTCheck's own collector uses static state and clears it between runs, but if your instrumented scripts have static variables, their state carries over as it normally would.
 - **Typed `for` loops** - Instrumenting a `for` loop normally wraps its iterable in a collector call, and GDScript can't preserve the element type through that call, so the loop variable becomes `Variant`. A body that infers a type from it, like `for node in get_children(): var pos := node.position`, then fails to compile. GUTCheck retries such a file conservatively: each `for` header gets a separate line probe in front of it (`GUTCheckCollector.hit(...);for node in get_children():`), which keeps the type, evaluates the iterable once, and still counts how often the loop was reached. Only the loop's empty/non-empty branch pair can't be measured that way; it is left out of branch coverage (not reported as 0).

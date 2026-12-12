@@ -161,3 +161,92 @@ func test_export_lcov_with_bad_path_returns_error():
 func test_to_absolute_path_passthrough_for_non_res_path():
 	var exporter = GUTCheckLcovExporter.new()
 	assert_eq(exporter._to_absolute_path("/tmp/example.gd"), "/tmp/example.gd")
+
+
+# ---------------------------------------------------------------------------
+# measurable_branches: a for-loop pair whose line executed while neither side
+# ever fired only ever iterated iterables the collector can't classify
+# (custom _iter_init objects). Such a pair is excluded from branch coverage
+# instead of being reported as a permanently-uncoverable 0/2 — while a pair
+# on a line that never ran stays, as genuinely uncovered code.
+# ---------------------------------------------------------------------------
+
+
+## Map with one for-loop: line 2 LOOP_FOR, line 3 body. assign_all numbers
+## line probes first (line 2 -> pid 0, line 3 -> pid 1), then the loop's
+## true/false branch pair (pids 2 and 3).
+func _build_for_loop_map() -> GUTCheckScriptMap:
+	var map := GUTCheckScriptMap.new()
+	map.path = "res://forloop.gd"
+	map.lines[2] = GUTCheckLineInfo.new(2, GUTCheckScriptMap.LineType.LOOP_FOR)
+	map.lines[3] = GUTCheckLineInfo.new(3, GUTCheckScriptMap.LineType.EXECUTABLE)
+	GUTCheckProbeAllocator.assign_all(map)
+	return map
+
+
+func test_brda_excluded_for_pair_that_only_saw_unknown_iterables():
+	var map := _build_for_loop_map()
+	GUTCheckCollector.register_script(0, "res://forloop.gd", map.probe_count, map)
+	GUTCheckCollector.enable()
+	GUTCheckCollector.hit(0, 0)  # the for line executed...
+	GUTCheckCollector.hit(0, 1)  # ...and the body ran, but no branch was classified
+	GUTCheckCollector.disable()
+
+	var hits: PackedInt32Array = GUTCheckCollector.get_hits()[0]
+	assert_eq(GUTCheckCoverageComputer.measurable_branches(map, hits).size(), 0,
+		"an executed-but-never-classified pair must be excluded")
+	var report := GUTCheckCoverageComputer.compute_script_coverage(map, hits)
+	assert_eq(report.branches_found, 0, "the excluded pair must leave the branch denominator")
+
+	var lcov := GUTCheckLcovExporter.new().generate_lcov()
+	assert_false(lcov.contains("BRDA:2,"), "no BRDA records for the excluded pair")
+	assert_string_contains(lcov, "BRF:0")
+
+
+func test_brda_kept_for_unexecuted_for_pair():
+	var map := _build_for_loop_map()
+	GUTCheckCollector.register_script(0, "res://forloop.gd", map.probe_count, map)
+
+	var hits: PackedInt32Array = GUTCheckCollector.get_hits()[0]
+	assert_eq(GUTCheckCoverageComputer.measurable_branches(map, hits).size(), 2,
+		"a never-executed loop is genuinely uncovered — its pair stays")
+
+	var lcov := GUTCheckLcovExporter.new().generate_lcov()
+	assert_eq(lcov.count("BRDA:2,"), 2, "both sides reported, uncovered")
+	assert_string_contains(lcov, "BRF:2")
+	assert_string_contains(lcov, "BRH:0")
+
+
+func test_brda_kept_once_any_execution_was_classified():
+	var map := _build_for_loop_map()
+	GUTCheckCollector.register_script(0, "res://forloop.gd", map.probe_count, map)
+	GUTCheckCollector.enable()
+	GUTCheckCollector.hit(0, 0)
+	GUTCheckCollector.hit(0, 1)
+	GUTCheckCollector.hit(0, 2)  # one execution had a classifiable (non-empty) iterable
+	GUTCheckCollector.disable()
+
+	var hits: PackedInt32Array = GUTCheckCollector.get_hits()[0]
+	assert_eq(GUTCheckCoverageComputer.measurable_branches(map, hits).size(), 2,
+		"one classified execution keeps the whole pair measurable")
+
+	var lcov := GUTCheckLcovExporter.new().generate_lcov()
+	assert_eq(lcov.count("BRDA:2,"), 2)
+	assert_string_contains(lcov, "BRF:2")
+	assert_string_contains(lcov, "BRH:1")
+
+
+func test_measurable_branches_leaves_non_loop_pairs_alone():
+	var map := GUTCheckScriptMap.new()
+	map.path = "res://ifonly.gd"
+	map.lines[2] = GUTCheckLineInfo.new(2, GUTCheckScriptMap.LineType.BRANCH_IF)
+	map.lines[3] = GUTCheckLineInfo.new(3, GUTCheckScriptMap.LineType.EXECUTABLE)
+	GUTCheckProbeAllocator.assign_all(map)
+	GUTCheckCollector.register_script(0, "res://ifonly.gd", map.probe_count, map)
+	GUTCheckCollector.enable()
+	GUTCheckCollector.hit(0, 0)  # if line executed, branch probes untouched
+	GUTCheckCollector.disable()
+
+	var hits: PackedInt32Array = GUTCheckCollector.get_hits()[0]
+	assert_eq(GUTCheckCoverageComputer.measurable_branches(map, hits).size(), 2,
+		"the exclusion rule is scoped to for-loop pairs")

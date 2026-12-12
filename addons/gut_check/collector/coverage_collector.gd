@@ -105,48 +105,62 @@ static func rng(script_id: int, probe_id: int, value: Variant) -> Variant:
 
 
 ## Record a line hit AND a branch hit for a for-loop iterable.
-## Fires line probe plus true_pid (non-empty) or false_pid (empty).
+## Fires line probe plus true_pid (non-empty) or false_pid (empty). When the
+## iterable's emptiness cannot be classified, neither branch probe fires —
+## see _iterable_emptiness.
 ##   for i in GUTCheckCollector.hit_br2rng(sid, pid, true_pid, false_pid, range(10)):
 static func hit_br2rng(script_id: int, line_pid: int, true_pid: int, false_pid: int, value: Variant) -> Variant:
 	if _enabled:
 		_hits[script_id][line_pid] += 1
-		if _is_non_empty_iterable(value):
-			_hits[script_id][true_pid] += 1
-		else:
-			_hits[script_id][false_pid] += 1
+		match _iterable_emptiness(value):
+			EMPTINESS_NON_EMPTY:
+				_hits[script_id][true_pid] += 1
+			EMPTINESS_EMPTY:
+				_hits[script_id][false_pid] += 1
 	return value
 
 
 ## Record a branch hit for a for-loop iterable. If the iterable has elements,
-## records a hit on true_pid; if empty, records on false_pid. Returns the value.
+## records a hit on true_pid; if empty, records on false_pid; if its emptiness
+## cannot be classified, records neither. Returns the value.
 ##   for i in GUTCheckCollector.br2rng(sid, true_pid, false_pid, range(10)):
 static func br2rng(script_id: int, true_pid: int, false_pid: int, value: Variant) -> Variant:
 	if _enabled:
-		if _is_non_empty_iterable(value):
-			_hits[script_id][true_pid] += 1
-		else:
-			_hits[script_id][false_pid] += 1
+		match _iterable_emptiness(value):
+			EMPTINESS_NON_EMPTY:
+				_hits[script_id][true_pid] += 1
+			EMPTINESS_EMPTY:
+				_hits[script_id][false_pid] += 1
 	return value
 
 
-static func _is_non_empty_iterable(value: Variant) -> bool:
+const EMPTINESS_EMPTY := 0
+const EMPTINESS_NON_EMPTY := 1
+const EMPTINESS_UNKNOWN := -1
+
+
+## Classify whether a for-loop iterable has elements. Returns
+## EMPTINESS_UNKNOWN for iterables whose emptiness can't be checked without
+## consuming them (custom _iter_init objects, generators): guessing recorded
+## code that never ran as covered, so unknown iterables record no branch and
+## the reporters exclude branch pairs that only ever saw unknown iterables
+## (GUTCheckCoverageComputer.measurable_branches).
+static func _iterable_emptiness(value: Variant) -> int:
 	# Integer/float counts: `for i in 5` iterates range(5); `for i in 0` or any
 	# non-positive count iterates nothing. Empty unless the count is > 0.
 	if value is int or value is float:
-		return value > 0
+		return EMPTINESS_NON_EMPTY if value > 0 else EMPTINESS_EMPTY
 	if value is Array or value is PackedByteArray or value is PackedInt32Array \
 			or value is PackedInt64Array or value is PackedFloat32Array \
 			or value is PackedFloat64Array or value is PackedStringArray \
 			or value is PackedVector2Array or value is PackedVector3Array \
 			or value is PackedColorArray or value is PackedVector4Array:
-		return value.size() > 0
+		return EMPTINESS_NON_EMPTY if value.size() > 0 else EMPTINESS_EMPTY
 	if value is Dictionary:
-		return value.size() > 0
+		return EMPTINESS_NON_EMPTY if value.size() > 0 else EMPTINESS_EMPTY
 	if value is String:
-		return value.length() > 0
-	# For unknown iterables (generators, custom objects), assume non-empty
-	# since Godot will just skip the loop body if empty.
-	return true
+		return EMPTINESS_NON_EMPTY if value.length() > 0 else EMPTINESS_EMPTY
+	return EMPTINESS_UNKNOWN
 
 
 static func enable() -> void:

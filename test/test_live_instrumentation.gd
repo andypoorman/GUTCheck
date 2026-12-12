@@ -144,6 +144,7 @@ func test_reload_file_instruments_script_with_live_instance():
 	gc._reload_file({
 		"path": path,
 		"source": result.source,
+		"original_source": src,
 		"script": script,
 		"script_id": 7500,
 		"probe_count": result.probe_count,
@@ -182,6 +183,7 @@ func test_reload_file_live_instance_compile_failure_recovers_conservatively():
 	gc._reload_file({
 		"path": path,
 		"source": "func broken(:\n",
+		"original_source": src,
 		"script": script,
 		"script_id": 7600,
 		"probe_count": full.probe_count,
@@ -219,6 +221,7 @@ func test_reload_file_live_instance_unfixable_source_restores_and_skips():
 	gc._reload_file({
 		"path": path,
 		"source": "func broken(:\n",
+		"original_source": src,
 		"script": script,
 		"script_id": 7700,
 		"probe_count": full.probe_count,
@@ -248,3 +251,39 @@ func test_capture_executing_script_paths_sees_the_whole_stack():
 		"capture must see the fixture frame below the callback")
 	assert_true(paths.has("res://test/test_live_instrumentation.gd"),
 		"capture must see this test script's frames")
+
+
+# ===========================================================================
+# Facade reuse: instrument_scripts() must be callable more than once on one
+# instance. It nulls the pipeline for phase 2, so a second call previously
+# wiped the collector and then null-crashed in _prepare_file, leaving an
+# empty-but-"successful" export.
+# ===========================================================================
+
+
+func test_instrument_scripts_can_run_twice_on_one_instance():
+	var gc := GUTCheck.new()
+	gc.load_config()
+	gc._config["source_dirs"] = ["res://test/resources/live/"]
+	gc._config["exclude_patterns"] = []
+	gc.instrument_scripts()
+	GUTCheckCollector.disable()
+	assert_ne(_find_script_id(LIVE_TARGET), -1, "first run must register the script")
+
+	gc.instrument_scripts()
+	GUTCheckCollector.disable()
+	var sid := _find_script_id(LIVE_TARGET)
+	assert_ne(sid, -1, "second run on the same instance must register the script again")
+	assert_eq(GUTCheckCollector.get_skipped_paths().size(), 0,
+		"a clean re-run must not report skips")
+	if sid == -1:
+		return
+
+	# The second run's instrumentation must be live: new instances record
+	# hits against the re-registered script id.
+	var keeper: RefCounted = load(LIVE_TARGET).new()
+	GUTCheckCollector.enable()
+	keeper.increment()
+	GUTCheckCollector.disable()
+	var hits: PackedInt32Array = GUTCheckCollector.get_hits()[sid]
+	assert_gt(_count_nonzero(hits), 0, "second-run probes must record coverage")
