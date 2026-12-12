@@ -519,4 +519,4 @@ func test_method_rates_reflect_coverage():
 	var xml = exporter.generate_cobertura()
 
 	assert_string_contains(xml, '<method name="covered_func" signature="" line-rate="0.5000"')
-	assert_string_contains(xml, '<method name="uncovered_func" signature="" line-rate="0"')
+	assert_string_contains(xml, '<method name="uncovered_func" signature="" line-rate="0.0000"')
