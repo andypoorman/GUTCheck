@@ -43,6 +43,7 @@ static func register_script(script_id: int, path: String, probe_count: int, scri
 	_hits[script_id] = hits
 	_script_paths[script_id] = path
 	_script_maps[script_id] = script_map
+	_next_script_id = maxi(_next_script_id, script_id + 1)
 
 
 ## Record a script that instrumentation had to skip.
@@ -53,6 +54,59 @@ static func mark_skipped(path: String) -> void:
 
 static func get_skipped_paths() -> Array[String]:
 	return _skipped_paths
+
+
+# --- Instrumented-source bookkeeping ----------------------------------------
+# Which script objects in this process currently hold instrumented source,
+# with the script id and probe count their probes were compiled with. This is
+# process state, not one run's data, so it survives clear(): a later run uses
+# it to protect itself from probes compiled by an earlier one.
+
+## path -> {"script_id": int, "probe_count": int}
+static var _instrumented_sources: Dictionary = {}
+
+## The lowest id never handed to register_script() in this process.
+static var _next_script_id: int = 0
+
+
+## A new run seeds its registry here so its ids can't collide with probes
+## an earlier run compiled into scripts that are still loaded.
+static func peek_next_script_id() -> int:
+	return _next_script_id
+
+
+## Record that the script at `path` now holds instrumented source compiled
+## with these ids.
+static func mark_instrumented_source(path: String, script_id: int, probe_count: int) -> void:
+	_instrumented_sources[path] = {"script_id": script_id, "probe_count": probe_count}
+
+
+## The script at `path` holds its original source again.
+static func unmark_instrumented_source(path: String) -> void:
+	_instrumented_sources.erase(path)
+
+
+static func get_instrumented_source_paths() -> Array:
+	return _instrumented_sources.keys()
+
+
+## Give the probes an earlier run compiled into the script at `path` a hit
+## array to land in, without making the script part of this run's report.
+## A reused facade can drop a still-instrumented script from its selection;
+## that script's instances keep executing probes aimed at a script id the
+## new run's clear() discarded, and without a backing array those probes
+## would index a missing id or, worse, another script's counters. No path
+## or script map is registered, so reports and exports never see the shadow.
+static func register_shadow_for(path: String) -> void:
+	var info: Dictionary = _instrumented_sources.get(path, {})
+	if info.is_empty():
+		return
+	var sid: int = info["script_id"]
+	if _hits.has(sid):
+		return  # a real registration owns this id
+	var hits := PackedInt32Array()
+	hits.resize(info["probe_count"])
+	_hits[sid] = hits
 
 
 ## Record a hit on an executable line. Called by instrumented code via:
@@ -105,48 +159,62 @@ static func rng(script_id: int, probe_id: int, value: Variant) -> Variant:
 
 
 ## Record a line hit AND a branch hit for a for-loop iterable.
-## Fires line probe plus true_pid (non-empty) or false_pid (empty).
+## Fires line probe plus true_pid (non-empty) or false_pid (empty). When the
+## iterable's emptiness cannot be classified, neither branch probe fires —
+## see _iterable_emptiness.
 ##   for i in GUTCheckCollector.hit_br2rng(sid, pid, true_pid, false_pid, range(10)):
 static func hit_br2rng(script_id: int, line_pid: int, true_pid: int, false_pid: int, value: Variant) -> Variant:
 	if _enabled:
 		_hits[script_id][line_pid] += 1
-		if _is_non_empty_iterable(value):
-			_hits[script_id][true_pid] += 1
-		else:
-			_hits[script_id][false_pid] += 1
+		match _iterable_emptiness(value):
+			EMPTINESS_NON_EMPTY:
+				_hits[script_id][true_pid] += 1
+			EMPTINESS_EMPTY:
+				_hits[script_id][false_pid] += 1
 	return value
 
 
 ## Record a branch hit for a for-loop iterable. If the iterable has elements,
-## records a hit on true_pid; if empty, records on false_pid. Returns the value.
+## records a hit on true_pid; if empty, records on false_pid; if its emptiness
+## cannot be classified, records neither. Returns the value.
 ##   for i in GUTCheckCollector.br2rng(sid, true_pid, false_pid, range(10)):
 static func br2rng(script_id: int, true_pid: int, false_pid: int, value: Variant) -> Variant:
 	if _enabled:
-		if _is_non_empty_iterable(value):
-			_hits[script_id][true_pid] += 1
-		else:
-			_hits[script_id][false_pid] += 1
+		match _iterable_emptiness(value):
+			EMPTINESS_NON_EMPTY:
+				_hits[script_id][true_pid] += 1
+			EMPTINESS_EMPTY:
+				_hits[script_id][false_pid] += 1
 	return value
 
 
-static func _is_non_empty_iterable(value: Variant) -> bool:
+const EMPTINESS_EMPTY := 0
+const EMPTINESS_NON_EMPTY := 1
+const EMPTINESS_UNKNOWN := -1
+
+
+## Classify whether a for-loop iterable has elements. Returns
+## EMPTINESS_UNKNOWN for iterables whose emptiness can't be checked without
+## consuming them (custom _iter_init objects, generators): guessing recorded
+## code that never ran as covered, so unknown iterables record no branch and
+## the reporters exclude branch pairs that only ever saw unknown iterables
+## (GUTCheckCoverageComputer.measurable_branches).
+static func _iterable_emptiness(value: Variant) -> int:
 	# Integer/float counts: `for i in 5` iterates range(5); `for i in 0` or any
 	# non-positive count iterates nothing. Empty unless the count is > 0.
 	if value is int or value is float:
-		return value > 0
+		return EMPTINESS_NON_EMPTY if value > 0 else EMPTINESS_EMPTY
 	if value is Array or value is PackedByteArray or value is PackedInt32Array \
 			or value is PackedInt64Array or value is PackedFloat32Array \
 			or value is PackedFloat64Array or value is PackedStringArray \
 			or value is PackedVector2Array or value is PackedVector3Array \
 			or value is PackedColorArray or value is PackedVector4Array:
-		return value.size() > 0
+		return EMPTINESS_NON_EMPTY if value.size() > 0 else EMPTINESS_EMPTY
 	if value is Dictionary:
-		return value.size() > 0
+		return EMPTINESS_NON_EMPTY if value.size() > 0 else EMPTINESS_EMPTY
 	if value is String:
-		return value.length() > 0
-	# For unknown iterables (generators, custom objects), assume non-empty
-	# since Godot will just skip the loop body if empty.
-	return true
+		return EMPTINESS_NON_EMPTY if value.length() > 0 else EMPTINESS_EMPTY
+	return EMPTINESS_UNKNOWN
 
 
 static func enable() -> void:

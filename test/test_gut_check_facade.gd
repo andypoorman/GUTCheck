@@ -503,3 +503,137 @@ func test_export_coverage_reports_unreadable_merge_input():
 		rf.close()
 		assert_string_contains(content, "merge_err_target.gd",
 			"This run's own coverage should still be present in the partial merge")
+
+
+# ---------------------------------------------------------------------------
+# Config validation: a mistyped .gutcheck.json must degrade to defaults with
+# a clear warning, never a typed-assignment script error.
+# ---------------------------------------------------------------------------
+
+
+func _write_config(content: String) -> String:
+	var path := "user://gutcheck_test_config.json"
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(content)
+	f.close()
+	return path
+
+
+func test_load_config_non_object_root_returns_defaults():
+	var gc := GUTCheck.new()
+	var cfg := gc.load_config(_write_config("[1, 2, 3]"))
+	assert_push_warning("must be a JSON object")
+	assert_eq(cfg.coverage_target, 0.0, "array root must leave defaults intact")
+	assert_eq(cfg.source_dirs, ["res://"], "array root must leave defaults intact")
+
+
+func test_load_config_wrong_typed_number_falls_back():
+	var gc := GUTCheck.new()
+	var cfg := gc.load_config(_write_config('{"coverage_target": "80"}'))
+	assert_push_warning("must be a number")
+	assert_eq(cfg.coverage_target, 0.0, "string coverage_target must fall back to the default")
+
+
+func test_load_config_wrong_typed_array_falls_back():
+	var gc := GUTCheck.new()
+	var cfg := gc.load_config(_write_config('{"source_dirs": "res://src/", "fail_on_skipped": "yes"}'))
+	assert_push_warning("must be an array of strings")
+	assert_push_warning("must be true or false")
+	assert_eq(cfg.source_dirs, ["res://"], "string source_dirs must fall back to the default")
+	assert_eq(cfg.fail_on_skipped, false, "string fail_on_skipped must fall back to the default")
+
+
+func test_load_config_array_with_non_string_items_falls_back():
+	var gc := GUTCheck.new()
+	var cfg := gc.load_config(_write_config('{"exclude_patterns": ["**/ok.gd", 5]}'))
+	assert_push_warning("must be an array of strings")
+	assert_eq(cfg.exclude_patterns, GUTCheck.DEFAULT_CONFIG.exclude_patterns,
+		"a non-string item must reject the whole array")
+
+
+func test_load_config_out_of_range_target_is_clamped():
+	var gc := GUTCheck.new()
+	var cfg := gc.load_config(_write_config('{"coverage_target": 150}'))
+	assert_push_warning("outside 0-100")
+	assert_eq(cfg.coverage_target, 100.0,
+		"out-of-range target clamps rather than silently disabling the gate")
+
+	cfg = gc.load_config(_write_config('{"coverage_target": -5}'))
+	assert_push_warning("outside 0-100")
+	assert_eq(cfg.coverage_target, 0.0)
+
+
+func test_load_config_valid_values_still_apply():
+	var gc := GUTCheck.new()
+	var cfg := gc.load_config(_write_config(
+		'{"coverage_target": 75, "fail_on_skipped": true, "source_dirs": ["res://game/"]}'))
+	assert_eq(cfg.coverage_target, 75.0)
+	assert_eq(cfg.fail_on_skipped, true)
+	assert_eq(cfg.source_dirs, ["res://game/"])
+
+
+# ---------------------------------------------------------------------------
+# Coverage gate with merge_inputs: the gate must evaluate the same merged
+# totals export_coverage() writes, not one shard's live coverage.
+# ---------------------------------------------------------------------------
+
+
+func _register_gate_script(hit_lines: bool) -> void:
+	var map := GUTCheckScriptMap.new()
+	map.path = "res://gate_live.gd"
+	map.lines[1] = GUTCheckLineInfo.new(1, GUTCheckScriptMap.LineType.EXECUTABLE)
+	map.lines[2] = GUTCheckLineInfo.new(2, GUTCheckScriptMap.LineType.EXECUTABLE)
+	GUTCheckProbeAllocator.assign_all(map)
+	GUTCheckCollector.register_script(0, "res://gate_live.gd", map.probe_count, map)
+	if hit_lines:
+		GUTCheckCollector.enable()
+		GUTCheckCollector.hit(0, 0)
+		GUTCheckCollector.hit(0, 1)
+		GUTCheckCollector.disable()
+
+
+func _write_shard_lcov(covered: bool) -> String:
+	var lcov := "TN:\nSF:/shard/other.gd\n"
+	var hit_val := 1 if covered else 0
+	for i in range(1, 9):
+		lcov += "DA:%d,%d\n" % [i, hit_val]
+	lcov += "LF:8\nLH:%d\nend_of_record\n" % (8 if covered else 0)
+	var path := "user://gate_shard.lcov"
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(lcov)
+	f.close()
+	return path
+
+
+func test_gate_fails_when_merged_total_is_below_target():
+	_register_gate_script(true)  # live shard: 2/2 lines
+	var shard := _write_shard_lcov(false)  # other shard: 0/8 lines
+
+	var gc := GUTCheck.new()
+	gc.load_config()
+	gc._config["coverage_target"] = 50.0
+	assert_true(gc.is_coverage_passing(),
+		"without merge_inputs the live 100% passes a 50% target")
+
+	gc._config["merge_inputs"] = [shard]
+	assert_false(gc.is_coverage_passing(),
+		"merged total (2/10 lines) must fail a 50% target even though this shard is at 100%")
+	var failures := gc.gate_failures()
+	assert_eq(failures.size(), 1)
+	if failures.size() == 1:
+		assert_string_contains(failures[0], "merged line coverage")
+
+
+func test_gate_passes_when_merge_inputs_lift_the_total():
+	_register_gate_script(false)  # live shard: 0/2 lines
+	var shard := _write_shard_lcov(true)  # other shard: 8/8 lines
+
+	var gc := GUTCheck.new()
+	gc.load_config()
+	gc._config["coverage_target"] = 50.0
+	assert_false(gc.is_coverage_passing(),
+		"without merge_inputs the live 0% fails a 50% target")
+
+	gc._config["merge_inputs"] = [shard]
+	assert_true(gc.is_coverage_passing(),
+		"merged total (8/10 lines) must pass a 50% target even though this shard is at 0%")

@@ -51,6 +51,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of being reported as 0 hits. Under the conservative retry every `for` header
   in the file kept a `DA:<line>,0` record, so loops in files with typed loops
   showed as permanently uncovered. Found by the differential fuzzer.
+- A malformed `.gutcheck.json` no longer raises raw script errors: a
+  non-object root or a wrong-typed value falls back to that key's default
+  with a warning naming the key and the expected type, and an out-of-range
+  `coverage_target` is clamped to 0-100 instead of silently disabling the
+  gate.
+- With `merge_inputs` configured, the coverage gate now evaluates the merged
+  totals — the same combined tracefile `export_coverage()` writes — instead
+  of one shard's live coverage, so sharded CI gates on what the suite
+  actually covered.
+- A `GUTCheck` facade instance can run `instrument_scripts()` more than once:
+  the second call previously wiped the collector and crashed, leaving an
+  empty-but-successful export. Rollbacks also restore the on-disk source now,
+  so a failed reload during a re-run can't reinstate a previous run's
+  instrumented source.
+- Cobertura `<method>` elements report real per-method `line-rate` and
+  `branch-rate` instead of a hardcoded `0`, so method-level views (Jenkins,
+  GitLab) no longer show every function at 0%.
+- An empty custom iterator (`_iter_init` protocol) no longer records a
+  false-positive "loop entered" branch. The collector records no branch when
+  it cannot classify an iterable's emptiness, and a for-loop pair that only
+  ever saw such iterables is excluded from branch coverage in all reporters
+  rather than guessed covered or pinned at 0/2.
+- The README's custom post-run hook example printed the summary after
+  exporting, which destroyed the coverage-delta feature it documents; the
+  example now matches the shipped hook's order and includes the Cobertura
+  export and exit-code gate. The sample LCOV output is now generated from a
+  real run, and the CI snippets run GUT with an exit flag so headless runs
+  terminate.
 
 ## [0.1.0] - 2026-07-06
 
