@@ -115,13 +115,12 @@ func instrument_scripts() -> void:
 	if _config.is_empty():
 		load_config()
 
-	# Phase 2 nulls the pipeline (see below), so recreate it when this
-	# instance is reused for another run. Each run starts from a fresh
-	# registry so script ids stay aligned with the collector, which is
-	# cleared below.
-	if _instrumenter == null:
-		_registry = GUTCheckScriptRegistry.new()
-		_instrumenter = GUTCheckInstrumenter.new()
+	# Phase 2 nulls the pipeline (see below), so recreate it every run. The
+	# registry starts past every script id this process has registered:
+	# scripts still carrying a previous run's probes must never share an id
+	# with a script this run registers (see the shadow step below).
+	_registry = GUTCheckScriptRegistry.new(GUTCheckCollector.peek_next_script_id())
+	_instrumenter = GUTCheckInstrumenter.new()
 
 	GUTCheckCollector.clear()
 	_skipped_scripts.clear()
@@ -155,6 +154,20 @@ func instrument_scripts() -> void:
 		if not entry.is_empty():
 			entry["has_inner_classes"] = true
 			pending.append(entry)
+
+	# Scripts instrumented by a previous run in this process but not selected
+	# this run keep executing probes compiled with old script ids, which the
+	# clear() above discarded. Give each old id a shadow hit array so those
+	# probes land harmlessly instead of indexing a missing id or another
+	# script's counters. (Selected scripts are re-instrumented below and
+	# re-marked on success; the ones that end up skipped get their shadow in
+	# _skip_script.)
+	var reselected := {}
+	for entry in pending:
+		reselected[entry.path] = true
+	for prev_path in GUTCheckCollector.get_instrumented_source_paths():
+		if not reselected.has(prev_path):
+			GUTCheckCollector.register_shadow_for(prev_path)
 
 	# Free the instrumenter pipeline so no instances of GutCheck scripts
 	# exist when we reload them. This is what allows self-instrumentation.
@@ -526,6 +539,11 @@ func _skip_script(path: String, script_id: int, probe_count: int, script_map) ->
 	GUTCheckCollector.mark_skipped(path)
 	if script_map != null:
 		GUTCheckCollector.register_script(script_id, path, probe_count, script_map)
+	# If a previous run left this script instrumented (it couldn't be restored
+	# this run — e.g. it is currently executing), its old probes still fire;
+	# give their old id a shadow array. No-op when the script was never
+	# instrumented or its old id is this run's own registration.
+	GUTCheckCollector.register_shadow_for(path)
 
 
 ## Phase 1: tokenize, classify, instrument a file. Returns a dict with
@@ -626,6 +644,7 @@ func _reload_file(entry: Dictionary, executing_paths: Dictionary = {}) -> void:
 	if err == OK:
 		GUTCheckCollector.register_script(
 			entry.script_id, path, entry.probe_count, entry.script_map)
+		GUTCheckCollector.mark_instrumented_source(path, entry.script_id, entry.probe_count)
 		return
 
 	# The fully-instrumented source didn't compile. The usual culprit is a
@@ -647,6 +666,7 @@ func _reload_file(entry: Dictionary, executing_paths: Dictionary = {}) -> void:
 				push_warning("GUTCheck: %s — used conservative instrumentation (for-loop headers excluded) to avoid a compile failure" % path)
 				GUTCheckCollector.register_script(
 					entry.script_id, path, retry.probe_count, retry.script_map)
+				GUTCheckCollector.mark_instrumented_source(path, entry.script_id, retry.probe_count)
 				return
 
 	# Still failing — restore the original source and skip the file. The
@@ -654,5 +674,8 @@ func _reload_file(entry: Dictionary, executing_paths: Dictionary = {}) -> void:
 	# with live instances and leave them running no code at all.
 	push_warning("GUTCheck: Failed to compile instrumented script: %s (skipping)" % path)
 	script.source_code = original_source
-	script.reload(true)
+	if script.reload(true) == OK:
+		# Only a successful restore means the old probes are gone; otherwise
+		# the mark stays and _skip_script shadows the old id.
+		GUTCheckCollector.unmark_instrumented_source(path)
 	_skip_script(path, entry.script_id, entry.probe_count, entry.script_map)

@@ -12,14 +12,19 @@ extends GutTest
 ## test_skipped_scripts.gd.
 
 const LIVE_TARGET := "res://test/resources/live/live_instance_target.gd"
+const REUSE_TARGET := "res://test/resources/reuse/reuse_probe_target.gd"
 
 var _snapshot: Dictionary
 var _live_target_source: String
+var _reuse_target_source: String
 
 
 func before_all():
 	var file := FileAccess.open(LIVE_TARGET, FileAccess.READ)
 	_live_target_source = file.get_as_text()
+	file.close()
+	file = FileAccess.open(REUSE_TARGET, FileAccess.READ)
+	_reuse_target_source = file.get_as_text()
 	file.close()
 
 
@@ -30,14 +35,20 @@ func before_each():
 
 
 func after_each():
-	# Un-instrument the cached fixture script so test order never matters:
+	# Un-instrument the cached fixture scripts so test order never matters:
 	# a later test (or file) must not see a script whose embedded probes
 	# point at registrations this file's snapshot restore wipes out.
-	var script: GDScript = load(LIVE_TARGET)
-	if script.source_code != _live_target_source:
-		script.source_code = _live_target_source
-		script.reload(true)
+	_restore_fixture(LIVE_TARGET, _live_target_source)
+	_restore_fixture(REUSE_TARGET, _reuse_target_source)
 	GUTCheckCollector.restore_snapshot(_snapshot)
+
+
+func _restore_fixture(path: String, original: String) -> void:
+	var script: GDScript = load(path)
+	if script.source_code != original:
+		script.source_code = original
+		script.reload(true)
+	GUTCheckCollector.unmark_instrumented_source(path)
 
 
 func _find_script_id(path: String) -> int:
@@ -287,3 +298,46 @@ func test_instrument_scripts_can_run_twice_on_one_instance():
 	GUTCheckCollector.disable()
 	var hits: PackedInt32Array = GUTCheckCollector.get_hits()[sid]
 	assert_gt(_count_nonzero(hits), 0, "second-run probes must record coverage")
+
+
+func test_second_run_shadows_scripts_dropped_from_selection():
+	var gc := GUTCheck.new()
+	gc.load_config()
+	gc._config["source_dirs"] = ["res://test/resources/live/"]
+	gc._config["exclude_patterns"] = []
+	gc.instrument_scripts()
+	GUTCheckCollector.disable()
+	var old_sid := _find_script_id(LIVE_TARGET)
+	assert_ne(old_sid, -1, "first run must register the live script")
+	var keeper: RefCounted = load(LIVE_TARGET).new()
+
+	# The second run selects a different directory, dropping the
+	# still-instrumented live script from coverage.
+	gc._config["source_dirs"] = ["res://test/resources/reuse/"]
+	gc.instrument_scripts()
+
+	assert_eq(_find_script_id(LIVE_TARGET), -1,
+		"the dropped script must not be part of the second run's report")
+	var new_sid := _find_script_id(REUSE_TARGET)
+	assert_ne(new_sid, -1, "second run must register the newly selected script")
+	assert_ne(new_sid, old_sid, "script ids must never collide across runs")
+
+	# The dropped script's instance still executes probes compiled with the
+	# old id; they must land in a shadow array, not in a missing id or the
+	# newly selected script's counters.
+	keeper.increment()
+	keeper.describe(50)
+	GUTCheckCollector.disable()
+
+	assert_true(GUTCheckCollector.get_hits().has(old_sid),
+		"the old id must keep a backing array for the dropped script's probes")
+	if GUTCheckCollector.get_hits().has(old_sid):
+		assert_gt(_count_nonzero(GUTCheckCollector.get_hits()[old_sid]), 0,
+			"the dropped script's probes must land in the shadow array")
+	if new_sid != -1:
+		assert_eq(_count_nonzero(GUTCheckCollector.get_hits()[new_sid]), 0,
+			"nothing may leak into the newly selected script's counters")
+
+	var lcov := GUTCheckLcovExporter.new().generate_lcov()
+	assert_false(lcov.contains("live_instance_target"),
+		"the shadow registration must stay out of exports")

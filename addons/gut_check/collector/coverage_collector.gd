@@ -43,6 +43,7 @@ static func register_script(script_id: int, path: String, probe_count: int, scri
 	_hits[script_id] = hits
 	_script_paths[script_id] = path
 	_script_maps[script_id] = script_map
+	_next_script_id = maxi(_next_script_id, script_id + 1)
 
 
 ## Record a script that instrumentation had to skip.
@@ -53,6 +54,59 @@ static func mark_skipped(path: String) -> void:
 
 static func get_skipped_paths() -> Array[String]:
 	return _skipped_paths
+
+
+# --- Instrumented-source bookkeeping ----------------------------------------
+# Which script objects in this process currently hold instrumented source,
+# with the script id and probe count their probes were compiled with. This is
+# process state, not one run's data, so it survives clear(): a later run uses
+# it to protect itself from probes compiled by an earlier one.
+
+## path -> {"script_id": int, "probe_count": int}
+static var _instrumented_sources: Dictionary = {}
+
+## The lowest id never handed to register_script() in this process.
+static var _next_script_id: int = 0
+
+
+## A new run seeds its registry here so its ids can't collide with probes
+## an earlier run compiled into scripts that are still loaded.
+static func peek_next_script_id() -> int:
+	return _next_script_id
+
+
+## Record that the script at `path` now holds instrumented source compiled
+## with these ids.
+static func mark_instrumented_source(path: String, script_id: int, probe_count: int) -> void:
+	_instrumented_sources[path] = {"script_id": script_id, "probe_count": probe_count}
+
+
+## The script at `path` holds its original source again.
+static func unmark_instrumented_source(path: String) -> void:
+	_instrumented_sources.erase(path)
+
+
+static func get_instrumented_source_paths() -> Array:
+	return _instrumented_sources.keys()
+
+
+## Give the probes an earlier run compiled into the script at `path` a hit
+## array to land in, without making the script part of this run's report.
+## A reused facade can drop a still-instrumented script from its selection;
+## that script's instances keep executing probes aimed at a script id the
+## new run's clear() discarded, and without a backing array those probes
+## would index a missing id or, worse, another script's counters. No path
+## or script map is registered, so reports and exports never see the shadow.
+static func register_shadow_for(path: String) -> void:
+	var info: Dictionary = _instrumented_sources.get(path, {})
+	if info.is_empty():
+		return
+	var sid: int = info["script_id"]
+	if _hits.has(sid):
+		return  # a real registration owns this id
+	var hits := PackedInt32Array()
+	hits.resize(info["probe_count"])
+	_hits[sid] = hits
 
 
 ## Record a hit on an executable line. Called by instrumented code via:

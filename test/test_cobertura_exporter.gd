@@ -520,3 +520,45 @@ func test_method_rates_reflect_coverage():
 
 	assert_string_contains(xml, '<method name="covered_func" signature="" line-rate="0.5000"')
 	assert_string_contains(xml, '<method name="uncovered_func" signature="" line-rate="0.0000"')
+
+
+func _tag_attr(xml: String, tag_start: String, attr: String) -> String:
+	var tag_pos := xml.find(tag_start)
+	if tag_pos == -1:
+		return ""
+	var marker := attr + '="'
+	var attr_pos := xml.find(marker, tag_pos)
+	if attr_pos == -1:
+		return ""
+	var val_start := attr_pos + marker.length()
+	return xml.substr(val_start, xml.find('"', val_start) - val_start)
+
+
+func test_method_rates_include_match_arm_branches():
+	# else: and match-arm headers are branch-only lines: they carry branch
+	# records but are not executable lines. The method walk must include
+	# them, as the class-level stats do, or a method whose only branches
+	# are match arms reports branch-rate="0" despite covered arms.
+	var src := "extends RefCounted\n\nfunc pick(x):\n\tmatch x:\n\t\t1:\n\t\t\treturn 10\n\t\t_:\n\t\t\treturn 0\n"
+	var result = GUTCheckInstrumenter.new().instrument(src, 0, "res://match_method.gd")
+	assert_not_null(result, "match fixture must instrument")
+	if result == null:
+		return
+	var script := GDScript.new()
+	script.source_code = result.source
+	assert_eq(script.reload(), OK, "instrumented match source must compile")
+	GUTCheckCollector.register_script(0, "res://match_method.gd", result.probe_count, result.script_map)
+	GUTCheckCollector.enable()
+	var inst = script.new()
+	inst.pick(1)
+	GUTCheckCollector.disable()
+
+	var xml: String = GUTCheckCoberturaExporter.new().generate_cobertura()
+	var method_branch_rate := _tag_attr(xml, '<method name="pick"', "branch-rate")
+	assert_ne(method_branch_rate, "0",
+		"a covered match arm must count in the method's branch rate")
+	assert_eq(method_branch_rate, _tag_attr(xml, '<class name="match_method"', "branch-rate"),
+		"single-method script: method and class branch totals must agree")
+	assert_eq(_tag_attr(xml, '<method name="pick"', "line-rate"),
+		_tag_attr(xml, '<class name="match_method"', "line-rate"),
+		"single-method script: method and class line totals must agree")
