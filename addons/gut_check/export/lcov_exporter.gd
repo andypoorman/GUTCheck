@@ -89,7 +89,7 @@ func _emit_branch_records(lines: PackedStringArray, script_map, hits: PackedInt3
 
 	var branches_found := 0
 	var branches_hit := 0
-	for branch_info in script_map.branches:
+	for branch_info in GUTCheckCoverageComputer.measurable_branches(script_map, hits):
 		var hit_count := GUTCheckCoverageComputer.get_branch_hit_count(branch_info, hits)
 
 		lines.append("BRDA:%d,%d,%d,%d" % [

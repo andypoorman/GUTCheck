@@ -122,45 +122,72 @@ func _emit_class(xml: PackedStringArray, path: String, script_map, hits: PackedI
 		_rate(stats.lines_covered, stats.lines_valid),
 		_rate(stats.branches_covered, stats.branches_valid)])
 
+	# Index the measurable branches by line once per class; every emitted
+	# line looks its branches up here instead of rescanning the whole list.
+	var branch_index: Dictionary = {}
+	for b in GUTCheckCoverageComputer.measurable_branches(script_map, hits):
+		if not branch_index.has(b.line_number):
+			branch_index[b.line_number] = []
+		branch_index[b.line_number].append(b)
+
 	# Methods
 	xml.append('          <methods>')
 	for func_info in script_map.functions:
-		_emit_method(xml, func_info, script_map, hits, context)
+		_emit_method(xml, func_info, branch_index, hits, context)
 	xml.append('          </methods>')
 
 	# All lines
 	xml.append('          <lines>')
-	_emit_lines(xml, script_map, hits, context)
+	_emit_lines(xml, branch_index, hits, context)
 	xml.append('          </lines>')
 
 	xml.append('        </class>')
 
 
-func _emit_method(xml: PackedStringArray, func_info, script_map, hits: PackedInt32Array, context: Dictionary) -> void:
+func _emit_method(xml: PackedStringArray, func_info, branch_index: Dictionary, hits: PackedInt32Array, context: Dictionary) -> void:
 	var name: String = GUTCheckCoverageComputer.qualified_func_name(func_info)
 
-	xml.append('            <method name="%s" signature="" line-rate="0" branch-rate="0" complexity="0">' % _escape_xml(name))
-	xml.append('              <lines>')
-
+	# Walk the method's lines once to total its rates before emitting the
+	# <method> element, since the rates sit on the opening tag. Walk da_lines
+	# (executable + branch-only lines), as the class-level stats do: else: and
+	# match-arm headers carry branches, and exec_lines leaves them out.
+	var method_lines: Array[Dictionary] = []
+	var lines_valid := 0
+	var lines_covered := 0
+	var branches_valid := 0
+	var branches_covered := 0
 	var search_start := GUTCheckCoverageComputer.function_search_start(func_info)
-	for line_num in context.exec_lines:
+	for line_num in context.da_lines:
 		if line_num >= search_start and (func_info.end_line == -1 or line_num <= func_info.end_line):
 			var hit_count := GUTCheckCoverageComputer.context_line_hit_count(
 				line_num, context, hits)
-			var branch_data := _get_branch_data_for_line(line_num, script_map, hits)
-			_emit_line_element(xml, line_num, hit_count, branch_data, "                ")
+			var branch_data := _get_branch_data_for_line(line_num, branch_index, hits)
+			lines_valid += 1
+			if hit_count > 0:
+				lines_covered += 1
+			if not branch_data.is_empty():
+				branches_valid += branch_data.total
+				branches_covered += branch_data.covered
+			method_lines.append({"line_num": line_num, "hit_count": hit_count, "branch_data": branch_data})
+
+	xml.append('            <method name="%s" signature="" line-rate="%s" branch-rate="%s" complexity="0">' % [
+		_escape_xml(name), _rate(lines_covered, lines_valid), _rate(branches_covered, branches_valid)])
+	xml.append('              <lines>')
+
+	for ml in method_lines:
+		_emit_line_element(xml, ml.line_num, ml.hit_count, ml.branch_data, "                ")
 
 	xml.append('              </lines>')
 	xml.append('            </method>')
 
 
-func _emit_lines(xml: PackedStringArray, script_map, hits: PackedInt32Array, context: Dictionary) -> void:
+func _emit_lines(xml: PackedStringArray, branch_index: Dictionary, hits: PackedInt32Array, context: Dictionary) -> void:
 	# Executable lines + branch-only lines (else:, match arms), matching LCOV and
 	# the console summary so the formats agree on the line set. See collect_da_lines.
 	for line_num in context.da_lines:
 		var hit_count := GUTCheckCoverageComputer.context_line_hit_count(
 			line_num, context, hits)
-		var branch_data := _get_branch_data_for_line(line_num, script_map, hits)
+		var branch_data := _get_branch_data_for_line(line_num, branch_index, hits)
 		_emit_line_element(xml, line_num, hit_count, branch_data, "            ")
 
 
@@ -182,8 +209,8 @@ func _emit_line_element(xml: PackedStringArray, line_num: int, hit_count: int, b
 		xml.append('%s</line>' % indent)
 
 
-func _get_branch_data_for_line(line_num: int, script_map, hits: PackedInt32Array) -> Dictionary:
-	var line_branches: Array = script_map.get_branches_for_line(line_num)
+func _get_branch_data_for_line(line_num: int, branch_index: Dictionary, hits: PackedInt32Array) -> Dictionary:
+	var line_branches: Array = branch_index.get(line_num, [])
 	if line_branches.size() == 0:
 		return {}
 
@@ -211,9 +238,10 @@ func _compute_script_stats(hits: PackedInt32Array, context: Dictionary) -> Dicti
 			lines_covered += 1
 
 	var script_map = context.get("script_map")
-	var branches_valid: int = script_map.branches.size()
+	var branches: Array = GUTCheckCoverageComputer.measurable_branches(script_map, hits)
+	var branches_valid: int = branches.size()
 	var branches_covered := 0
-	for b in script_map.branches:
+	for b in branches:
 		if GUTCheckCoverageComputer.get_branch_hit_count(b, hits) > 0:
 			branches_covered += 1
 

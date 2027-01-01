@@ -201,6 +201,7 @@ func test_reload_file_executing_script_registers_zero_and_keeps_source():
 	gc._reload_file({
 		"path": path,
 		"source": result.source,
+		"original_source": src,
 		"script": script,
 		"script_id": 7100,
 		"probe_count": result.probe_count,
@@ -235,6 +236,7 @@ func test_reload_file_compile_failure_registers_zero_and_restores_source():
 	gc._reload_file({
 		"path": path,
 		"source": "func broken(:\n",
+		"original_source": src,
 		"script": script,
 		"script_id": 7200,
 		"probe_count": result.probe_count,

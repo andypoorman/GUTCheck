@@ -28,7 +28,7 @@ func _hits(probe_id: int) -> int:
 	return GUTCheckCollector.get_hits()[SID][probe_id]
 
 
-## A custom iterable GUTCheck can't size — exercises the non-empty fallback.
+## A custom iterable GUTCheck can't size — exercises the unknown-emptiness path.
 class _CustomIter:
 	var _n := 0
 	func _iter_init(_arg) -> bool:
@@ -219,12 +219,23 @@ func test_hit_br2rng_fires_false_pid_for_zero_float():
 	assert_eq(_hits(2), 1, "Zero float count should fire false probe")
 
 
-func test_hit_br2rng_unknown_iterable_treated_as_non_empty():
-	# A value GUTCheck can't size (custom iterator, generator) falls through to
-	# the non-empty assumption — Godot simply skips the body if it is empty.
+func test_hit_br2rng_unknown_iterable_records_no_branch():
+	# A value GUTCheck can't size without consuming it (custom iterator,
+	# generator) must not be guessed non-empty: an empty custom iterator
+	# would mark its never-executed loop body's branch as covered. The line
+	# probe still fires; the reporters exclude pairs that only ever saw
+	# unknown iterables (see GUTCheckCoverageComputer.measurable_branches).
 	GUTCheckCollector.enable()
 	GUTCheckCollector.hit_br2rng(SID, 0, 1, 2, _CustomIter.new())
-	assert_eq(_hits(1), 1, "Unknown iterables should be treated as non-empty")
+	assert_eq(_hits(0), 1, "Line probe must still fire for an unknown iterable")
+	assert_eq(_hits(1), 0, "Unknown emptiness must not claim the loop-entered branch")
+	assert_eq(_hits(2), 0, "Unknown emptiness must not claim the empty branch")
+
+
+func test_br2rng_unknown_iterable_records_no_branch():
+	GUTCheckCollector.enable()
+	GUTCheckCollector.br2rng(SID, 1, 2, _CustomIter.new())
+	assert_eq(_hits(1), 0)
 	assert_eq(_hits(2), 0)
 
 

@@ -23,9 +23,10 @@ static func compute_script_coverage(script_map, hits: PackedInt32Array) -> Dicti
 			uncovered_lines.append(ln)
 
 	# Branch coverage
-	var branches_found: int = script_map.branches.size()
+	var branches: Array = measurable_branches(script_map, hits)
+	var branches_found: int = branches.size()
 	var branches_hit := 0
-	for b in script_map.branches:
+	for b in branches:
 		if get_branch_hit_count(b, hits) > 0:
 			branches_hit += 1
 
@@ -296,6 +297,48 @@ static func build_branch_line_hits(script_map, hits: PackedInt32Array) -> Dictio
 		if h > 0:
 			result[b.line_number] = result.get(b.line_number, 0) + h
 	return result
+
+
+## Branches whose coverage is measurable this run. The collector cannot
+## classify the emptiness of a custom iterable (_iter_init objects) without
+## consuming it, so such a for-loop execution records no branch probe at all.
+## A for-loop pair whose line executed while neither side ever fired therefore
+## only ever iterated unclassifiable iterables: it is excluded from branch
+## coverage rather than reported as a permanently-uncoverable 0/2 — the same
+## "excluded honestly" rule resolve_derived applies to unbindable blocks. A
+## pair on a line that never executed is kept: that is genuinely uncovered
+## code. Shared by the console report and both exporters so every format
+## agrees on the branch set.
+static func measurable_branches(script_map, hits: PackedInt32Array) -> Array:
+	# Sum branch hits per for-loop pair.
+	var pair_hits: Dictionary = {}
+	for b in script_map.branches:
+		if _is_for_branch(script_map, b):
+			var key := "%d:%d" % [b.line_number, b.block_id]
+			pair_hits[key] = pair_hits.get(key, 0) + get_branch_hit_count(b, hits)
+	if pair_hits.is_empty():
+		return script_map.branches
+
+	# Line-probe hit totals, to tell "never classified" from "never executed".
+	var line_hits: Dictionary = {}
+	for pid: int in script_map.probe_to_line:
+		if pid < hits.size():
+			var ln: int = script_map.probe_to_line[pid]
+			line_hits[ln] = line_hits.get(ln, 0) + hits[pid]
+
+	var result: Array = []
+	for b in script_map.branches:
+		if _is_for_branch(script_map, b):
+			var key := "%d:%d" % [b.line_number, b.block_id]
+			if pair_hits.get(key, 0) == 0 and line_hits.get(b.line_number, 0) > 0:
+				continue
+		result.append(b)
+	return result
+
+
+static func _is_for_branch(script_map, branch_info) -> bool:
+	var li = script_map.lines.get(branch_info.line_number)
+	return li != null and li.type == GUTCheckScriptMap.LineType.LOOP_FOR
 
 
 ## Hit count for a branch — just its probe's count. Every branch points at a

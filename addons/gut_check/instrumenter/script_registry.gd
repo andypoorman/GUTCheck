@@ -8,6 +8,13 @@ var _path_to_id: Dictionary = {}
 var _id_to_path: Dictionary = {}
 
 
+## start_id lets a run begin numbering past ids an earlier run handed out,
+## so scripts still carrying that run's probes can't share an id with a
+## script registered by this one.
+func _init(start_id: int = 0) -> void:
+	_next_id = start_id
+
+
 func register(path: String) -> int:
 	if _path_to_id.has(path):
 		return _path_to_id[path]
