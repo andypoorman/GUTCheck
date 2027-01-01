@@ -965,15 +965,18 @@ func test_multiline_lambda_uncovered_when_only_defined():
 
 func test_typed_for_conservative_compiles_and_covers_body():
 	var bad := "extends RefCounted\n\nfunc sum_x(items: Array[Vector2]) -> float:\n\tvar total := 0.0\n\tfor it in items:\n\t\tvar x := it.x\n\t\ttotal += x\n\treturn total\n"
-	# Normal instrumentation wraps the iterable → `it` becomes Variant →
-	# `var x := it.x` can't infer → won't compile.
-	var normal := GUTCheckInstrumenter.new().instrument(bad, 9440, "res://typed_for.gd")
+	# Wrapping the iterable makes `it` a Variant, so `var x := it.x` can't
+	# infer and the file won't compile. (The normal pass now sees the `:=`
+	# and avoids the wrapper itself, so build the wrapped form from the
+	# untyped spelling to keep the premise pinned.)
+	var wrapped := GUTCheckInstrumenter.new().instrument(
+		bad.replace("var x := it.x", "var x = it.x"), 9440, "res://typed_for.gd")
 	var s1 := GDScript.new()
-	s1.source_code = normal.source
+	s1.source_code = wrapped.source.replace("var x = it.x", "var x := it.x")
 	gut.error_tracker.disabled = true  # the next reload fails on purpose
 	var r1 := s1.reload()
 	gut.error_tracker.disabled = false
-	assert_ne(r1, OK, "normal instrumentation fails to compile (Variant widening)")
+	assert_ne(r1, OK, "a wrapped iterable fails to compile (Variant widening)")
 
 	# Conservative skips the for-wrapping → `it` keeps its type → compiles.
 	var cons := GUTCheckInstrumenter.new().instrument(bad, 9441, "res://typed_for.gd", true)
@@ -995,10 +998,14 @@ func test_reload_file_retries_conservatively_on_failure():
 	script.source_code = bad
 	assert_eq(script.reload(), OK, "original source compiles")
 
-	var normal := GUTCheckInstrumenter.new().instrument(bad, 9442, "res://typed_for2.gd")
+	# The normal pass would handle this loop itself, so hand _reload_file the
+	# wrapped form — what the normal pass yields when the `:=` check can't see
+	# the problem — to exercise the retry.
+	var normal := GUTCheckInstrumenter.new().instrument(
+		bad.replace("var x := it.x", "var x = it.x"), 9442, "res://typed_for2.gd")
 	var entry := {
 		"path": "res://typed_for2.gd",
-		"source": normal.source,
+		"source": normal.source.replace("var x = it.x", "var x := it.x"),
 		"original_source": bad,
 		"script": script,
 		"script_id": 9442,

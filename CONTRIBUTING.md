@@ -5,14 +5,13 @@ are pure GDScript, so the only tool you need is Godot itself.
 
 ## Prerequisites
 
-- Godot 4.6+ (CI tests Godot 4.6.2 with GUT 9.6.1, and Godot 4.7.2 with GUT 9.7.1)
+- Godot 4.7+ (CI tests Godot 4.7.2 with GUT 9.7.1)
 
 ## Dev setup
 
 GUT is a test dependency and is gitignored. Install it into your checkout:
 
 ```bash
-# GUT 9.7.x needs Godot 4.7; on Godot 4.6 use 9.6.1 instead.
 curl -sL https://github.com/bitwes/Gut/archive/refs/tags/v9.7.1.tar.gz | tar xz
 cp -r Gut-9.7.1/addons/gut addons/gut
 rm -rf Gut-9.7.1
@@ -37,7 +36,6 @@ godot --headless --path . -s addons/gut/gut_cmdln.gd -gconfig=.gutconfig.ci.json
 suite self-instruments and writes `coverage.lcov` for the addon itself (what
 gets covered is configured in `.gutcheck.json`). This is exactly what CI runs.
 To run the tests without coverage, use `-gconfig=.gutconfig.json` instead.
-Run CI's other leg too when you can: Godot 4.6.2 with GUT 9.6.1.
 
 ### Ground-truth suites
 

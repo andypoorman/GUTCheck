@@ -10,7 +10,7 @@ const DEFAULT_CONFIG_PATH := "res://.gutcheck.json"
 
 const DEFAULT_CONFIG := {
 	"source_dirs": ["res://"],
-	"exclude_patterns": ["**/test_*.gd", "**/addons/**", "**/autoload/**"],
+	"exclude_patterns": ["**/test_*.gd", "**/addons/**"],
 	"lcov_output": "res://coverage.lcov",
 	"coverage_target": 0.0,
 	"fail_on_skipped": false,
@@ -602,7 +602,7 @@ func _prepare_file(path: String) -> Dictionary:
 
 ## Paths of scripts that have a function somewhere on the script call stack
 ## right now. Reloading one of those corrupts the VM mid-call (verified:
-## SIGSEGV on Godot 4.7, bytecode errors on 4.6.2), so _reload_file refuses
+## SIGSEGV on Godot 4.7), so _reload_file refuses
 ## them. In a GUT run the stack at hook time is GUT itself plus the hook
 ## script, so this only triggers for a user-written hook inside source_dirs.
 func _capture_executing_script_paths() -> Dictionary:
@@ -638,7 +638,7 @@ func _reload_file(entry: Dictionary, executing_paths: Dictionary = {}) -> void:
 	# afterwards, so their coverage is recorded. For a script with no
 	# instances this is identical to a plain reload(). One engine-enforced
 	# side effect: an instance suspended on `await` has that call canceled
-	# (Godot warns "Canceling suspended execution"). Verified on 4.6.2/4.7.
+	# (Godot warns "Canceling suspended execution"). Verified on 4.7.
 	script.source_code = entry.source
 	var err := script.reload(true)
 	if err == OK:
@@ -650,7 +650,8 @@ func _reload_file(entry: Dictionary, executing_paths: Dictionary = {}) -> void:
 	# The fully-instrumented source didn't compile. The usual culprit is a
 	# `for x in typed: var y := x.foo()` whose loop var was widened to Variant
 	# by iterable wrapping (GDScript can't infer `:=` from Variant). Retry with
-	# conservative instrumentation (for-loop headers left raw) so the file keeps
+	# conservative instrumentation (every for-loop header gets a line probe in
+	# front instead of a wrapped iterable, losing only its branch pair) so the file keeps
 	# all its other coverage instead of rolling back entirely.
 	#
 	# Skip the retry for GUTCheck's own scripts: re-instrumenting needs a fresh
@@ -663,7 +664,7 @@ func _reload_file(entry: Dictionary, executing_paths: Dictionary = {}) -> void:
 		if retry != null and retry.probe_count > 0:
 			script.source_code = retry.source
 			if script.reload(true) == OK:
-				push_warning("GUTCheck: %s — used conservative instrumentation (for-loop headers excluded) to avoid a compile failure" % path)
+				push_warning("GUTCheck: %s — used conservative instrumentation (for-loop branches not measured) to avoid a compile failure" % path)
 				GUTCheckCollector.register_script(
 					entry.script_id, path, retry.probe_count, retry.script_map)
 				GUTCheckCollector.mark_instrumented_source(path, entry.script_id, retry.probe_count)

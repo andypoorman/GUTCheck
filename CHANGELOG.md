@@ -7,82 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [0.1.0] - 2026-12-31
 
-- `@tool` scripts are detected from their leading annotations and left out of
-  coverage by default, with one summary line saying how many. New config key
-  `instrument_tool_scripts` (default `false`) includes them. Left-out tool
-  scripts are not counted as skipped.
-- `tools/benchmark.sh <project_dir> [runs]` measures GUTCheck's wall-time
-  overhead on a project's GUT suite (with vs. without the hooks).
-- Test suites that check correctness against independent ground truth rather
-  than hand-written expected values: a differential fuzzer (random programs
-  whose uninstrumented run measures true line counts), corpus invariants over
-  every GUTCheck and GUT script (line count, probe-strip round trip, dense
-  probe ids, compiles-if-original-compiles), and annotated oracle fixtures.
-  A nightly workflow fuzzes 400 fresh random seeds.
-- Regression tests pinning that `preload()` references resolved before
-  instrumentation, and inner classes referenced by type from other scripts,
-  keep working and are measured (Godot 4.6.2 and 4.7.2).
-- CI runs Godot 4.6.2 + GUT 9.6.1 and Godot 4.7.2 + GUT 9.7.1.
-- Scripts with live instances — autoload singletons, or anything instantiated
-  before the pre-run hook — are now instrumented instead of being skipped at
-  0% covered. The reload keeps instance state: members keep their values,
-  `_ready()` does not re-run, signal connections survive, and calls on the
-  pre-existing instances record coverage. Verified on Godot 4.6.2 and 4.7.
-
-### Changed
-
-- Typed `for` loops: when the conservative retry is needed, `for` headers now
-  get a separate line probe in front (`hit(...);for x in typed:`) instead of
-  being left unmeasured, so the header reports how often the loop was reached
-  and the loop variable keeps its element type. Only the loop's
-  empty/non-empty branch pair is left out.
-- A script with a function on the call stack during instrumentation (in
-  practice: a user-written hook script inside `source_dirs`) is skipped with
-  a dedicated warning — hot-reloading it would corrupt the running VM. An
-  instance suspended on `await` at hook time has that suspended call canceled
-  by the engine during the reload (Godot warns "Canceling suspended
-  execution").
-
-### Fixed
-
-- Lines GUTCheck could not instrument are now excluded from coverage instead
-  of being reported as 0 hits. Under the conservative retry every `for` header
-  in the file kept a `DA:<line>,0` record, so loops in files with typed loops
-  showed as permanently uncovered. Found by the differential fuzzer.
-- A malformed `.gutcheck.json` no longer raises raw script errors: a
-  non-object root or a wrong-typed value falls back to that key's default
-  with a warning naming the key and the expected type, and an out-of-range
-  `coverage_target` is clamped to 0-100 instead of silently disabling the
-  gate.
-- With `merge_inputs` configured, the coverage gate now evaluates the merged
-  totals — the same combined tracefile `export_coverage()` writes — instead
-  of one shard's live coverage, so sharded CI gates on what the suite
-  actually covered.
-- A `GUTCheck` facade instance can run `instrument_scripts()` more than once:
-  the second call previously wiped the collector and crashed, leaving an
-  empty-but-successful export. Rollbacks also restore the on-disk source now,
-  so a failed reload during a re-run can't reinstate a previous run's
-  instrumented source.
-- Cobertura `<method>` elements report real per-method `line-rate` and
-  `branch-rate` instead of a hardcoded `0`, so method-level views (Jenkins,
-  GitLab) no longer show every function at 0%.
-- An empty custom iterator (`_iter_init` protocol) no longer records a
-  false-positive "loop entered" branch. The collector records no branch when
-  it cannot classify an iterable's emptiness, and a for-loop pair that only
-  ever saw such iterables is excluded from branch coverage in all reporters
-  rather than guessed covered or pinned at 0/2.
-- The README's custom post-run hook example printed the summary after
-  exporting, which destroyed the coverage-delta feature it documents; the
-  example now matches the shipped hook's order and includes the Cobertura
-  export and exit-code gate. The sample LCOV output is now generated from a
-  real run, and the CI snippets run GUT with an exit flag so headless runs
-  terminate.
-
-## [0.1.0] - 2026-07-06
-
-Initial release.
+Initial release. Requires Godot 4.7 or later and GUT 9.7 or later.
 
 ### Added
 
@@ -96,8 +23,8 @@ Initial release.
 - LCOV tracefile export with line (`DA`), function (`FN`/`FNDA`), and branch
   (`BRDA`) records, compatible with Codecov, Coveralls, `genhtml`, and other
   standard tooling.
-- Optional Cobertura XML export with line and branch coverage
-  (`condition-coverage` attributes included).
+- Optional Cobertura XML export with line and branch coverage, including
+  `condition-coverage` attributes and per-method rates.
 - LCOV merging via `merge_inputs` for combining tracefiles from parallel or
   sharded test runs; hit counts are summed and summary records recomputed.
 - GUT integration through pre-run and post-run hook scripts, also callable
@@ -105,13 +32,32 @@ Initial release.
 - Console coverage summary after each run with per-file line/branch/function
   percentages, uncovered line ranges, and deltas against the previous LCOV
   file.
-- `coverage_target` threshold: the post-run hook sets exit code 1 when
-  coverage falls below the configured percentage.
-- Configuration via `.gutcheck.json`: source directories, exclude glob
-  patterns, output paths, coverage target, and merge inputs.
-- Automatic conservative retry (un-instrumented `for` headers) and full
-  rollback with a warning when instrumentation produces source that does not
-  compile.
+- `coverage_target` threshold: the post-run hook sets exit code 1 when line
+  coverage falls below the configured percentage. With `merge_inputs`, the
+  gate evaluates the merged totals.
+- Configuration via `.gutcheck.json`. Malformed or out-of-range values are
+  reported with a warning naming the key instead of failing the run.
+- Scripts with live instances, such as autoload singletons or anything
+  instantiated before the pre-run hook, are instrumented in place. Members
+  keep their values, `_ready()` does not re-run, signal connections survive,
+  and calls on the existing instances record coverage.
+- `@tool` scripts are detected from their leading annotations and left out of
+  coverage by default, with one summary line saying how many. Set
+  `instrument_tool_scripts` to include them.
+- Scripts that cannot be instrumented are rolled back to their original source
+  with a warning and counted as 0% covered, so they lower the total instead of
+  vanishing from it. Set `fail_on_skipped` to fail the run when that happens.
+- `for` loops whose body infers a type with `:=` are measured with a line probe
+  in front of the header, which keeps the loop variable's type. Only that
+  loop's empty/non-empty branch pair is left out.
+- Lines and branches GUTCheck cannot measure are excluded from coverage rather
+  than reported as 0 hits.
+- `tools/benchmark.sh <project_dir> [runs]` (in the repository, not the addon
+  zip) measures GUTCheck's wall-time overhead on a project's GUT suite.
+
+See [Known Limitations](https://github.com/andypoorman/GUTCheck#known-limitations)
+for what is not measured or needs care, including threads, custom iterators,
+and instances suspended on `await`.
 
 [Unreleased]: https://github.com/andypoorman/GUTCheck/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/andypoorman/GUTCheck/releases/tag/v0.1.0

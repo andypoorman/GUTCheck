@@ -8,6 +8,4 @@ addons/gut/
 coverage.lcov
 coverage_html/
 
-# Godot UID files
-*.uid
 .idea/

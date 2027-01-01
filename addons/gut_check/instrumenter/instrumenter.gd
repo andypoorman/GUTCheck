@@ -10,17 +10,21 @@ var _classifier = GUTCheckLineClassifier.new()
 ## Instrument a GDScript source string. Returns a GUTCheckInstrumentResult
 ## with the modified source and metadata.
 ##
-## conservative=true stops wrapping `for` loop iterables. Wrapping an iterable
-## routes it through a collector call that returns Variant, which widens the
-## loop variable's type — so a body like `for x in typed: var y := x.foo()`
-## fails to compile (`:=` can't infer from Variant). GDScript can't preserve
-## the element type through any wrapper, so when the normal pass fails to
-## compile we re-run conservatively: each `for` header instead gets a plain
-## line probe as a separate statement in front of it
-## (`GUTCheckCollector.hit(s,p);for x in typed:`), which counts how often the
-## loop is reached without touching the iterable. What that cannot see is
-## whether the iterable was empty, so the loop's empty/non-empty branch pair
-## is dropped (excluded, not reported as zero) while everything else is kept.
+## A `for` iterable is normally wrapped in a collector call, which returns
+## Variant and so widens the loop variable's type. A body that infers a type
+## from it (`for x in typed: var y := x.foo()`) then fails to compile, and
+## GDScript can't preserve the element type through any wrapper. So a loop
+## whose body holds a `:=` instead gets a plain line probe as a separate
+## statement in front of the header (`GUTCheckCollector.hit(s,p);for x in
+## typed:`), which counts how often the loop is reached without touching the
+## iterable. What that cannot see is whether the iterable was empty, so that
+## loop's empty/non-empty branch pair is dropped (excluded, not reported as
+## zero). Loops without a `:=` in the body keep the wrapper and their branches.
+##
+## conservative=true uses the front probe for every `for` loop. It is the
+## retry for a file that still fails to compile after the normal pass — a
+## widened loop variable can break code the `:=` check does not see (for
+## example when unsafe-access warnings are treated as errors).
 func instrument(source: String, script_id: int, script_path: String = "", conservative: bool = false) -> GUTCheckInstrumentResult:
 	var tokens: Array = _tokenizer.tokenize(source)
 	# The tokenizer can detect an unterminated multiline string but has no
@@ -60,6 +64,11 @@ func instrument(source: String, script_id: int, script_path: String = "", conser
 		sorted_line_numbers.append(ln)
 	sorted_line_numbers.sort()
 
+	var inferred_lines := _inferred_declaration_lines(tokens)
+	# Branches deliberately left out for front-probed `for` loops; they are
+	# expected, so they don't count toward the "could not instrument" warning.
+	var front_probed_branches := 0
+
 	for line_num in sorted_line_numbers:
 		var i: int = line_num - 1
 		if i < 0 or i >= lines.size():
@@ -72,12 +81,15 @@ func instrument(source: String, script_id: int, script_path: String = "", conser
 		if indent.length() == 0:
 			continue
 
-		# Conservative pass: keep the iterable untouched so the loop variable
-		# keeps its element type; count reaching the loop with a line probe in
-		# front of the header. Its branch probes are never allocated.
-		if conservative and line_info.type == GUTCheckScriptMap.LineType.LOOP_FOR:
+		# A loop whose body infers a type from the loop variable (or every loop,
+		# on the conservative pass) keeps its iterable untouched so the variable
+		# keeps its element type; reaching the loop is counted with a line probe
+		# in front of the header. Its branch probes are never allocated.
+		if line_info.type == GUTCheckScriptMap.LineType.LOOP_FOR \
+				and (conservative or _for_body_infers_type(lines, line_num, line_info.last_physical_line, inferred_lines)):
 			allocator.begin_line(line_num)
 			result_lines[i] = GUTCheckProbeInjector.prefix_line_probe(lines[i], script_id, allocator)
+			front_probed_branches += line_to_branches.get(line_num, []).size()
 			continue
 		# Class-body statements can't take probes (the classifier already
 		# excludes them; this is a safety net against classifier gaps).
@@ -146,9 +158,9 @@ func instrument(source: String, script_id: int, script_path: String = "", conser
 
 	# Surface anything GUTCheck classified as coverable but the wrappers could
 	# not instrument (no block colon, a multiline round-trip mismatch, a dense
-	# form, or the conservative for-loop skip). Such lines/branches are simply
+	# form). Such lines/branches are simply
 	# absent from coverage rather than reported as a false zero.
-	var declined := _count_declined(script_map, structural_branch_count)
+	var declined := _count_declined(script_map, structural_branch_count - front_probed_branches)
 	_exclude_unmeasurable_lines(script_map)
 	if declined.lines > 0 or declined.branches > 0:
 		push_warning(
@@ -176,6 +188,44 @@ static func _is_injectable_line_type(line_type: GUTCheckScriptMap.LineType) -> b
 		or line_type == GUTCheckScriptMap.LineType.LOOP_FOR \
 		or line_type == GUTCheckScriptMap.LineType.BRANCH_MATCH \
 		or line_type == GUTCheckScriptMap.LineType.BRANCH_PATTERN
+
+
+## Lines that hold an inferred declaration (`:=`), as {line_number: true}. The
+## tokenizer emits `:=` as a COLON directly followed by an ASSIGN, so a `:=`
+## inside a string or comment is not counted.
+static func _inferred_declaration_lines(tokens: Array) -> Dictionary:
+	var found: Dictionary = {}
+	for t in range(tokens.size() - 1):
+		if tokens[t].type == GUTCheckToken.Type.COLON \
+				and tokens[t + 1].type == GUTCheckToken.Type.ASSIGN \
+				and tokens[t].line == tokens[t + 1].line:
+			found[tokens[t].line] = true
+	return found
+
+
+## True when a `for` loop's body holds an inferred declaration, which may be
+## inferring from the loop variable. The body is the header's own lines (an
+## inline body) plus the following lines indented deeper than the header;
+## blank and comment-only lines don't end it. A wrong answer is safe either
+## way: a false positive only drops that loop's branch pair, and a miss falls
+## back to the conservative retry.
+static func _for_body_infers_type(lines: PackedStringArray, header_line: int, last_header_line: int, inferred_lines: Dictionary) -> bool:
+	var last_line: int = maxi(header_line, mini(last_header_line, lines.size()))
+	for ln in range(header_line, last_line + 1):
+		if inferred_lines.has(ln):
+			return true
+	var header_indent: int = GUTCheckProbeInjector.get_indent(lines[header_line - 1]).length()
+	var idx: int = last_line  # 0-based index of the first line after the header
+	while idx < lines.size():
+		var text: String = lines[idx]
+		var stripped: String = text.strip_edges()
+		if not stripped.is_empty() and not stripped.begins_with("#") \
+				and GUTCheckProbeInjector.get_indent(text).length() <= header_indent:
+			break
+		if inferred_lines.has(idx + 1):
+			return true
+		idx += 1
+	return false
 
 
 ## Count coverable-but-uninstrumented lines/branches for the diagnostic warning.
