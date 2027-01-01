@@ -18,10 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # GUT 9.7.x requires Godot 4.7; 9.6.x is the newest line for 4.6.
         include:
-          - godot: "4.6.2"
-            gut: "9.6.1"
           - godot: "4.7.2"
             gut: "9.7.1"
     steps:
@@ -49,9 +46,9 @@ jobs:
             -gconfig=.gutconfig.ci.json
 
       - name: Upload coverage to Codecov
-        # Exactly one leg uploads (coverage is identical across Godot
-        # versions). Keyed to the first matrix entry rather than a version
-        # literal so bumping the matrix cannot silently orphan the upload.
+        # Exactly one leg uploads. Keyed to the first matrix entry rather
+        # than a version literal so changing the matrix cannot silently
+        # orphan the upload.
         if: always() && strategy.job-index == 0
         uses: codecov/codecov-action@v5
         with:

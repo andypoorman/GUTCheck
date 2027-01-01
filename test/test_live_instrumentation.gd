@@ -5,22 +5,23 @@ extends GutTest
 ## instrumented code while preserving the instances: members keep their
 ## values, and the instances execute the instrumented source afterwards, so
 ## their coverage is recorded. Verified against real project-settings
-## autoloads on Godot 4.6.2 and 4.7.
+## autoloads on Godot 4.7.
 ##
 ## The one situation that still cannot be instrumented — a script with a
 ## function currently on the call stack — is covered in
 ## test_skipped_scripts.gd.
 
 const LIVE_TARGET := "res://test/resources/live/live_instance_target.gd"
+const STATIC_TARGET := "res://test/resources/statics/static_state_target.gd"
 
 var _snapshot: Dictionary
 var _live_target_source: String
+var _static_target_source: String
 
 
 func before_all():
-	var file := FileAccess.open(LIVE_TARGET, FileAccess.READ)
-	_live_target_source = file.get_as_text()
-	file.close()
+	_live_target_source = FileAccess.get_file_as_string(LIVE_TARGET)
+	_static_target_source = FileAccess.get_file_as_string(STATIC_TARGET)
 
 
 func before_each():
@@ -33,11 +34,16 @@ func after_each():
 	# Un-instrument the cached fixture script so test order never matters:
 	# a later test (or file) must not see a script whose embedded probes
 	# point at registrations this file's snapshot restore wipes out.
-	var script: GDScript = load(LIVE_TARGET)
-	if script.source_code != _live_target_source:
-		script.source_code = _live_target_source
-		script.reload(true)
+	_restore_source(LIVE_TARGET, _live_target_source)
+	_restore_source(STATIC_TARGET, _static_target_source)
 	GUTCheckCollector.restore_snapshot(_snapshot)
+
+
+func _restore_source(path: String, source: String) -> void:
+	var script: GDScript = load(path)
+	if script.source_code != source:
+		script.source_code = source
+		script.reload(true)
 
 
 func _find_script_id(path: String) -> int:
@@ -248,3 +254,36 @@ func test_capture_executing_script_paths_sees_the_whole_stack():
 		"capture must see the fixture frame below the callback")
 	assert_true(paths.has("res://test/test_live_instrumentation.gd"),
 		"capture must see this test script's frames")
+
+
+# ===========================================================================
+# Static variables keep their values through instrumentation
+# ===========================================================================
+
+
+func test_static_variables_survive_instrumentation():
+	var script: GDScript = load(STATIC_TARGET)
+	script.total = 0
+	script.names.clear()
+	script.add(40)
+	script.remember("before")
+
+	var gc := GUTCheck.new()
+	gc.load_config()
+	gc._config["source_dirs"] = ["res://test/resources/statics/"]
+	gc._config["exclude_patterns"] = []
+	gc.instrument_scripts()
+
+	assert_does_not_have(gc.get_skipped_scripts(), STATIC_TARGET)
+	assert_eq(script.total, 40, "static int must keep its value through the reload")
+	assert_eq(script.names, ["before"] as Array[String],
+		"static array must keep its contents through the reload")
+	assert_eq(script.add(2), 42, "instrumented static func continues from the old value")
+	GUTCheckCollector.disable()
+
+	var sid := _find_script_id(STATIC_TARGET)
+	assert_ne(sid, -1, "script must be registered with the collector")
+	if sid == -1:
+		return
+	assert_gt(_count_nonzero(GUTCheckCollector.get_hits()[sid]), 0,
+		"the call after instrumentation must record coverage")

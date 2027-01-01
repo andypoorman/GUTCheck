@@ -165,6 +165,12 @@ func test_instrument_scripts_auto_loads_config_when_empty():
 	assert_true(gc._config.has("exclude_patterns"),
 		"Config should have exclude_patterns after load_config")
 
+	# Autoloads are instrumented like any other script, so no default pattern
+	# may hide an autoload/ directory.
+	for pattern: String in gc._config["exclude_patterns"]:
+		assert_false("res://autoload/game_state.gd".match(pattern),
+			"default pattern %s must not exclude autoload scripts" % pattern)
+
 	# Now verify that instrument_scripts with a narrow config works
 	gc._config["source_dirs"] = ["res://test/resources/"]
 	gc._config["exclude_patterns"] = ["**/sample_script.gd"]

@@ -23,16 +23,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A nightly workflow fuzzes 400 fresh random seeds.
 - Regression tests pinning that `preload()` references resolved before
   instrumentation, and inner classes referenced by type from other scripts,
-  keep working and are measured (Godot 4.6.2 and 4.7.2).
-- CI runs Godot 4.6.2 + GUT 9.6.1 and Godot 4.7.2 + GUT 9.7.1.
+  keep working and are measured.
+- Regression test pinning that a script's static variables keep their values
+  through instrumentation.
 - Scripts with live instances — autoload singletons, or anything instantiated
   before the pre-run hook — are now instrumented instead of being skipped at
   0% covered. The reload keeps instance state: members keep their values,
   `_ready()` does not re-run, signal connections survive, and calls on the
-  pre-existing instances record coverage. Verified on Godot 4.6.2 and 4.7.
+  pre-existing instances record coverage.
 
 ### Changed
 
+- Godot 4.7 and GUT 9.7 are now the minimum supported versions; Godot 4.6 is
+  no longer tested. CI runs Godot 4.7.2 with GUT 9.7.1.
+- The default `exclude_patterns` no longer contain `**/autoload/**`. Autoload
+  scripts are instrumented like any other script now, so excluding them by
+  default only hid their coverage. Add the pattern to your `.gutcheck.json`
+  to keep the old behavior.
+- Typed `for` loops are handled per loop: a loop whose body contains a `:=`
+  gets the front line probe on the first pass, with no compile failure, retry
+  or warning, and only that loop loses its empty/non-empty branch pair. Other
+  loops in the same file keep theirs. The file-wide retry remains as a
+  fallback for files that still fail to compile.
 - Typed `for` loops: when the conservative retry is needed, `for` headers now
   get a separate line probe in front (`hit(...);for x in typed:`) instead of
   being left unmeasured, so the header reports how often the loop was reached
